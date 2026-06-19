@@ -233,8 +233,8 @@ Im Ordner `html/` befindet sich ein interaktives Web-Tool zur Visualisierung der
 
 1. **ESP32 Webflasher oeffnen**: https://espressif.github.io/esptool-js/
 2. **Firmware herunter laden**: 
-   - Gehe zu [Releases](../../releases)
-   - Lade die neueste `firmware.bin` herunter
+   - Kompiliere selbst mit PlatformIO (Option 2)
+   - ODER: Warte auf erste [Release](../../releases) mit vorkompilierter `firmware.bin`
 3. **Gerät verbinden**:
    - Verbinde ESP32-C3 via USB-Kabel mit Computer
    - Waehle den seriellen Port (COM...)
