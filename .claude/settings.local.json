@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(~/.platformio/penv/Scripts/pio run:*)",
+      "WebFetch(domain:www.makerguides.com)",
+      "Bash(grep -n \"printStats\\\\|Befehle\" \"c:\\\\\\\\Users\\\\\\\\joerg\\\\\\\\Documents\\\\\\\\PlatformIO\\\\\\\\Projects\\\\\\\\Licht-Meter\\\\\\\\src\\\\\\\\main.cpp\")",
+      "Bash(tail -50 \"c:\\\\\\\\Users\\\\\\\\joerg\\\\\\\\Documents\\\\\\\\PlatformIO\\\\\\\\Projects\\\\\\\\Licht-Meter\\\\\\\\README.md\")"
+    ]
+  }
+}

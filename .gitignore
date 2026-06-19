@@ -1,0 +1,37 @@
+# PlatformIO
+.pio/
+.vscode/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.out
+
+# Build directories
+build/
+dist/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+
+# Secrets and local config
+.env
+.env.local
+secrets.h
+platformio_override.ini
+
+# Generated files
+.sconsign.dblite
+conftest.py
