@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Spektrum Chart</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, sans-serif; background: #f5f5f3; color: #1a1a18; min-height: 100vh; padding: 2rem; }
+  h1 { font-size: 18px; font-weight: 500; margin-bottom: 1.5rem; }
+  .hint { font-size: 12px; color: #888; margin-bottom: 10px; line-height: 1.5; }
+  .hint code { background: #eceae3; padding: 1px 5px; border-radius: 4px; font-size: 11px; }
+
+  textarea {
+    width: 100%; min-height: 110px; font-family: ui-monospace, monospace; font-size: 12.5px;
+    padding: 10px 12px; border: 1px solid #d0cfca; border-radius: 8px; background: #fff;
+    color: #1a1a18; outline: none; resize: vertical; line-height: 1.5;
+  }
+  textarea:focus { border-color: #888; }
+
+  .toolbar { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  button { font-size: 13px; padding: 6px 14px; border-radius: 6px; border: 1px solid #d0cfca; background: #fff; color: #1a1a18; cursor: pointer; }
+  button:hover { background: #eeeee9; }
+  button.primary { background: #1a1a18; color: #fff; border-color: #1a1a18; }
+  button.primary:hover { background: #333; }
+  .error { font-size: 12px; color: #c0392b; }
+
+  #chart-wrap { position: relative; width: 100%; height: 360px; margin-top: 1.5rem; background: #fff; border-radius: 10px; border: 1px solid #e0dfd9; padding: 1rem; }
+
+  #selector { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .chip { display: flex; align-items: center; gap: 7px; font-size: 12.5px; padding: 5px 12px 5px 8px; border-radius: 20px; background: #fff; border: 1.5px solid #e0dfd9; cursor: pointer; user-select: none; transition: opacity .15s; }
+  .chip.off { opacity: 0.4; }
+  .chip input[type=checkbox] { display: none; }
+  .swatch { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+  .chip .nameInput { border: none; background: transparent; font-size: 12.5px; color: inherit; width: 90px; outline: none; padding: 0; }
+  .chip .nameInput:focus { text-decoration: underline; }
+  .fill-badge { font-size: 9px; padding: 1px 6px; border-radius: 8px; background: #fff3cd; color: #8a6d00; margin-left: 2px; }
+  @media (prefers-color-scheme: dark) { .fill-badge { background: #4a3d1a; color: #e8c96a; } }
+
+  #cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-top: 14px; }
+  .card { background: #fff; border: 1px solid #e0dfd9; border-radius: 10px; padding: 12px 14px; }
+  .card-title { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; margin-bottom: 8px; }
+  .card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; font-size: 12px; }
+  .card-grid .lbl { color: #888; }
+  .card-grid .val { text-align: right; font-variant-numeric: tabular-nums; }
+  .sat-badge { font-size: 10px; padding: 1px 6px; border-radius: 8px; margin-left: auto; }
+  .sat-yes { background: #fde2e2; color: #c0392b; }
+  .sat-no { background: #e3f3e3; color: #2e7d32; }
+
+  @media (prefers-color-scheme: dark) {
+    body { background: #1c1c1a; color: #e8e8e4; }
+    .hint { color: #777; }
+    .hint code { background: #2e2e2c; }
+    textarea { background: #2a2a28; border-color: #444; color: #e8e8e4; }
+    button { background: #2a2a28; border-color: #444; color: #e8e8e4; }
+    button:hover { background: #333330; }
+    button.primary { background: #e8e8e4; color: #1a1a18; border-color: #e8e8e4; }
+    button.primary:hover { background: #ccc; }
+    #chart-wrap, .card, .chip { background: #252523; border-color: #3a3a38; }
+    .card-grid .lbl { color: #888; }
+    .sat-yes { background: #4a2323; color: #f5a3a3; }
+    .sat-no { background: #1f3a24; color: #a3d9ad; }
+  }
+</style>
+</head>
+<body>
+<h1>Spektrum-Analyse</h1>
+<p class="hint">Ein JSON-Objekt pro Zeile einfügen, optional mit Namen unter <code>"n"</code>, z.B.<br>
+<code>{"n":"Sonnenlicht","t":73,"p":3725.7,"r":1.83,"b":20,"a":37,"s":false,"f":[3365,5646,8162,10419,11787,12949,14274,17077]}</code></p>
+
+<textarea id="jsonInput" spellcheck="false"></textarea>
+<div class="toolbar">
+  <button class="primary" onclick="parseInput()">Aktualisieren</button>
+  <span class="error" id="errMsg"></span>
+</div>
+
+<div id="chart-wrap">
+  <canvas id="myChart" role="img" aria-label="Spektrum-Diagramm"></canvas>
+</div>
+
+<div id="selector"></div>
+<div id="cards"></div>
+
+<script>
+const WL = [415, 445, 480, 515, 555, 590, 630, 680];
+const PALETTE = ['#4a90d9','#e05c3a','#4caf50','#9c27b0','#ff9800','#00bcd4','#8d6e63','#5c6bc0'];
+
+const SAMPLE = [
+  {"n":"Messung 1","t":73,"p":3725.707031,"r":1.825598359,"b":20,"a":37,"s":false,"f":[3365,5646,8162,10419,11787,12949,14274,17077]}
+];
+
+function wlToRgb(wl) {
+  let r, g, b, a = 1;
+  if (wl >= 380 && wl < 440) { r = (440 - wl) / 60; g = 0; b = 1; }
+  else if (wl < 490) { r = 0; g = (wl - 440) / 50; b = 1; }
+  else if (wl < 510) { r = 0; g = 1; b = (510 - wl) / 20; }
+  else if (wl < 580) { r = (wl - 510) / 70; g = 1; b = 0; }
+  else if (wl < 645) { r = 1; g = (645 - wl) / 65; b = 0; }
+  else { r = 1; g = 0; b = 0; }
+  if (wl < 420) a = 0.3 + (wl - 380) / 40 * 0.7;
+  else if (wl > 700) a = 0.3 + (780 - wl) / 80 * 0.7;
+  return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), a];
+}
+
+let dataset = SAMPLE.map((d, i) => ({ ...d, visible: true, color: PALETTE[i % PALETTE.length] }));
+let chartInst = null;
+
+function sumOf(d) { return d.f.reduce((a, b) => a + b, 0); }
+
+function parseInput() {
+  const raw = document.getElementById('jsonInput').value.trim();
+  const errEl = document.getElementById('errMsg');
+  errEl.textContent = '';
+
+  if (!raw) { dataset = SAMPLE.map((d, i) => ({ ...d, visible: true, color: PALETTE[i % PALETTE.length] })); render(); return; }
+
+  const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
+  const parsed = [];
+  for (let i = 0; i < lines.length; i++) {
+    try {
+      const obj = JSON.parse(lines[i]);
+      if (!Array.isArray(obj.f) || obj.f.length !== 8) throw new Error('f[] muss 8 Werte haben');
+      if (!obj.n) obj.n = 'Messung ' + (i + 1);
+      parsed.push(obj);
+    } catch (e) {
+      errEl.textContent = `Zeile ${i + 1}: ${e.message}`;
+      return;
+    }
+  }
+  if (parsed.length === 0) { errEl.textContent = 'Keine gültigen Datensätze gefunden'; return; }
+
+  // preserve visibility/name edits for entries that still exist at same index, else default visible
+  dataset = parsed.map((d, i) => ({
+    ...d,
+    visible: dataset[i] ? dataset[i].visible : true,
+    color: PALETTE[i % PALETTE.length]
+  }));
+  render();
+}
+
+function toggleVisible(i) {
+  dataset[i].visible = !dataset[i].visible;
+  render();
+}
+
+function renameSeries(i, val) {
+  dataset[i].n = val;
+  renderLegendAndCards(); // no need to redo chart for name-only change, but update labels too
+  updateChartLabels();
+}
+
+function render() {
+  const isDark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const textColor = isDark ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.55)';
+  const gridColor = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.06)';
+
+  const visibleIdx = dataset.map((d, i) => i).filter(i => dataset[i].visible);
+  // determine which visible series has highest total spectrum sum -> gets the fill
+  let fillIdx = -1, maxSum = -Infinity;
+  visibleIdx.forEach(i => {
+    const s = sumOf(dataset[i]);
+    if (s > maxSum) { maxSum = s; fillIdx = i; }
+  });
+
+  const datasets = visibleIdx.map(i => {
+    const d = dataset[i];
+    const isFill = i === fillIdx;
+    return {
+      label: d.n,
+      data: d.f,
+      borderColor: d.color,
+      borderWidth: 2,
+      pointBackgroundColor: d.color,
+      pointRadius: 4,
+      tension: 0.3,
+      fill: isFill,
+      backgroundColor: isFill ? function(ctx2) {
+        const { ctx: c, chartArea } = ctx2.chart;
+        if (!chartArea) return 'rgba(0,0,0,0)';
+        const grad = c.createLinearGradient(chartArea.left, 0, chartArea.right, 0);
+        WL.forEach((wl, j) => {
+          const [r, g, b] = wlToRgb(wl);
+          grad.addColorStop(j / (WL.length - 1), `rgba(${r},${g},${b},0.4)`);
+        });
+        return grad;
+      } : 'transparent'
+    };
+  });
+
+  if (chartInst) chartInst.destroy();
+  chartInst = new Chart(document.getElementById('myChart'), {
+    type: 'line',
+    data: { labels: WL.map(w => w + ' nm'), datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { color: textColor, font: { size: 11 } }, grid: { color: gridColor } },
+        y: { ticks: { color: textColor, font: { size: 11 } }, grid: { color: gridColor }, beginAtZero: true }
+      }
+    }
+  });
+
+  renderSelector(fillIdx);
+  renderCards(visibleIdx);
+}
+
+function updateChartLabels() {
+  if (!chartInst) return;
+  const visibleIdx = dataset.map((d, i) => i).filter(i => dataset[i].visible);
+  chartInst.data.datasets.forEach((ds, k) => { ds.label = dataset[visibleIdx[k]].n; });
+  chartInst.update();
+  // also refresh chip labels without rebuilding inputs (avoid losing focus)
+}
+
+function renderLegendAndCards() {
+  const visibleIdx = dataset.map((d, i) => i).filter(i => dataset[i].visible);
+  renderCards(visibleIdx);
+}
+
+function renderSelector(fillIdx) {
+  const sel = document.getElementById('selector');
+  sel.innerHTML = '';
+  dataset.forEach((d, i) => {
+    const chip = document.createElement('label');
+    chip.className = 'chip' + (d.visible ? '' : ' off');
+    chip.innerHTML = `
+      <input type="checkbox" ${d.visible ? 'checked' : ''}>
+      <span class="swatch" style="background:${d.color}"></span>
+      <input type="text" class="nameInput" value="${d.n}">
+      ${i === fillIdx && d.visible ? '<span class="fill-badge">Füllung</span>' : ''}
+    `;
+    chip.querySelector('input[type=checkbox]').addEventListener('change', () => toggleVisible(i));
+    const nameInput = chip.querySelector('.nameInput');
+    nameInput.addEventListener('click', e => e.preventDefault());
+    nameInput.addEventListener('input', e => renameSeries(i, e.target.value));
+    sel.appendChild(chip);
+  });
+}
+
+function renderCards(visibleIdx) {
+  document.getElementById('cards').innerHTML = visibleIdx.map(i => {
+    const d = dataset[i];
+    return `
+      <div class="card" style="border-left:3px solid ${d.color}">
+        <div class="card-title">
+          <span class="swatch" style="background:${d.color}"></span>
+          ${d.n}
+          <span class="sat-badge ${d.s ? 'sat-yes' : 'sat-no'}">${d.s ? 'gesättigt' : 'ok'}</span>
+        </div>
+        <div class="card-grid">
+          <span class="lbl">PPFD</span><span class="val">${d.p?.toFixed(1) ?? '–'} µmol/m²/s</span>
+          <span class="lbl">R:B Ratio</span><span class="val">${d.r?.toFixed(3) ?? '–'}</span>
+          <span class="lbl">Blau-Anteil</span><span class="val">${d.b ?? '–'}%</span>
+          <span class="lbl">Rot-Anteil</span><span class="val">${d.a ?? '–'}%</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+document.getElementById('jsonInput').value = SAMPLE.map(d => JSON.stringify(d)).join('\n');
+render();
+</script>
+</body>
+</html>
