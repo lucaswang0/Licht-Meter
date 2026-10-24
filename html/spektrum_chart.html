@@ -13,6 +13,7 @@
   .series-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
   .series-row input[type=text].name { width: 120px; }
   .series-row input[type=text].vals { flex: 1; font-family: monospace; }
+  .series-row input[type=text].cn { width: 70px; font-family: monospace; }
   input[type=text] { font-size: 13px; padding: 5px 8px; border: 1px solid #d0cfca; border-radius: 6px; background: #fff; color: #1a1a18; outline: none; }
   input[type=text]:focus { border-color: #888; }
   input[type=color] { width: 32px; height: 30px; padding: 2px; border: 1px solid #d0cfca; border-radius: 6px; cursor: pointer; background: #fff; }
@@ -66,8 +67,8 @@ function wlToRgb(wl) {
 }
 
 let series = [
-  { name: 'Messung 1', color: PALETTE[0], raw: '169,664,796,786,1051,1291,1787,1904' },
-  { name: 'Messung 2', color: PALETTE[1], raw: '22,69,58,125,194,277,212,96' }
+  { name: 'Messung 1', color: PALETTE[0], raw: '169,664,796,786,1051,1291,1787,1904', clear: '', nir: '' },
+  { name: 'Messung 2', color: PALETTE[1], raw: '22,69,58,125,194,277,212,96', clear: '', nir: '' }
 ];
 
 let chartInst = null;
@@ -86,6 +87,8 @@ function buildEditor() {
       <input type="color" value="${s.color}" title="Farbe" onchange="series[${i}].color=this.value;render()">
       <input type="text" class="name" value="${s.name}" placeholder="Name" onchange="series[${i}].name=this.value;render()">
       <input type="text" class="vals" value="${s.raw}" placeholder="22,69,58,125,..." oninput="series[${i}].raw=this.value;render()">
+      <input type="text" class="cn" value="${s.clear || ''}" placeholder="Clear" title="Clear (breitbandig, ohne Filter)" oninput="series[${i}].clear=this.value;render()">
+      <input type="text" class="cn" value="${s.nir || ''}" placeholder="NIR" title="NIR (~910nm)" oninput="series[${i}].nir=this.value;render()">
       ${series.length > 1 ? `<button class="del" title="Entfernen" onclick="removeSeries(${i})">✕</button>` : ''}
     `;
     ed.appendChild(row);
@@ -93,7 +96,7 @@ function buildEditor() {
 }
 
 function addSeries() {
-  series.push({ name: 'Messung ' + (series.length + 1), color: PALETTE[series.length % PALETTE.length], raw: '' });
+  series.push({ name: 'Messung ' + (series.length + 1), color: PALETTE[series.length % PALETTE.length], raw: '', clear: '', nir: '' });
   buildEditor(); render();
 }
 
@@ -106,9 +109,14 @@ function render() {
   const textColor = isDark ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.55)';
   const gridColor = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.06)';
 
+  // Clear/NIR haben keine Wellenlaenge im sichtbaren Spektrum (Clear = breitbandig ungefiltert,
+  // NIR = ~910nm) -- werden trotzdem als 2 zusaetzliche, benannte Punkte rechts an die Kurve
+  // angehaengt, damit sie direkt im Chart sichtbar sind statt nur als Text in der Legende.
+  const totalPoints = WL.length + 2;
+
   const datasets = series.map((s, idx) => ({
     label: s.name,
-    data: parse(s.raw),
+    data: [...parse(s.raw), parseFloat(s.clear) || 0, parseFloat(s.nir) || 0],
     borderColor: s.color,
     borderWidth: 2,
     pointBackgroundColor: s.color,
@@ -121,8 +129,13 @@ function render() {
       const grad = c.createLinearGradient(chartArea.left, 0, chartArea.right, 0);
       WL.forEach((wl, i) => {
         const [r, g, b] = wlToRgb(wl);
-        grad.addColorStop(i / (WL.length - 1), `rgba(${r},${g},${b},0.4)`);
+        grad.addColorStop(i / (totalPoints - 1), `rgba(${r},${g},${b},0.4)`);
       });
+      // Clear/NIR-Bereich: Farbe des letzten Spektralpunkts (680nm) flach weiterlaufen lassen,
+      // statt eine (physikalisch falsche) weitere Regenbogenfarbe vorzutaeuschen.
+      const [lr, lg, lb] = wlToRgb(WL[WL.length - 1]);
+      grad.addColorStop(WL.length / (totalPoints - 1), `rgba(${lr},${lg},${lb},0.4)`);
+      grad.addColorStop(1, `rgba(${lr},${lg},${lb},0.4)`);
       return grad;
     } : 'transparent'
   }));
@@ -130,7 +143,7 @@ function render() {
   if (chartInst) chartInst.destroy();
   chartInst = new Chart(document.getElementById('myChart'), {
     type: 'line',
-    data: { labels: WL.map(w => w + ' nm'), datasets },
+    data: { labels: [...WL.map(w => w + ' nm'), 'Clear', 'NIR'], datasets },
     options: {
       responsive: true,
       maintainAspectRatio: false,
@@ -143,9 +156,12 @@ function render() {
     }
   });
 
-  document.getElementById('legend').innerHTML = series.map(s =>
-    `<span><span class="swatch" style="background:${s.color}"></span>${s.name}</span>`
-  ).join('');
+  document.getElementById('legend').innerHTML = series.map(s => {
+    const extra = (s.clear || s.nir)
+      ? ` · Clear: ${s.clear || '–'} · NIR: ${s.nir || '–'}`
+      : '';
+    return `<span><span class="swatch" style="background:${s.color}"></span>${s.name}${extra}</span>`;
+  }).join('');
 }
 
 buildEditor();

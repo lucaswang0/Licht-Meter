@@ -67,7 +67,7 @@
 <body>
 <h1>Spektrum-Analyse</h1>
 <p class="hint">Ein JSON-Objekt pro Zeile einfügen, optional mit Namen unter <code>"n"</code>, z.B.<br>
-<code>{"n":"Sonnenlicht","t":73,"p":3725.7,"r":1.83,"b":20,"a":37,"s":false,"f":[3365,5646,8162,10419,11787,12949,14274,17077]}</code></p>
+<code>{"n":"Sonnenlicht","t":73,"p":3725.7,"r":1.83,"b":20,"a":37,"s":false,"c":2048,"i":312,"f":[3365,5646,8162,10419,11787,12949,14274,17077]}</code></p>
 
 <textarea id="jsonInput" spellcheck="false"></textarea>
 <div class="toolbar">
@@ -87,7 +87,7 @@ const WL = [415, 445, 480, 515, 555, 590, 630, 680];
 const PALETTE = ['#4a90d9','#e05c3a','#4caf50','#9c27b0','#ff9800','#00bcd4','#8d6e63','#5c6bc0'];
 
 const SAMPLE = [
-  {"n":"Messung 1","t":73,"p":3725.707031,"r":1.825598359,"b":20,"a":37,"s":false,"f":[3365,5646,8162,10419,11787,12949,14274,17077]}
+  {"n":"Messung 1","t":73,"p":3725.707031,"r":1.825598359,"b":20,"a":37,"s":false,"c":21345,"i":3102,"f":[3365,5646,8162,10419,11787,12949,14274,17077]}
 ];
 
 function wlToRgb(wl) {
@@ -163,12 +163,17 @@ function render() {
     if (s > maxSum) { maxSum = s; fillIdx = i; }
   });
 
+  // Nur die 8 Spektralkanaele in die Kurve -- Clear (breitbandig ungefiltert) und NIR (~910nm)
+  // haben keinen Platz auf der Wellenlaengen-Achse und wuerden die Skala verzerren (Clear ist
+  // typisch ein Vielfaches der Einzelkanaele). Sie stehen weiterhin als Zahl in den Karten.
+  const totalPoints = WL.length;
+
   const datasets = visibleIdx.map(i => {
     const d = dataset[i];
     const isFill = i === fillIdx;
     return {
       label: d.n,
-      data: d.f,
+      data: [...d.f],
       borderColor: d.color,
       borderWidth: 2,
       pointBackgroundColor: d.color,
@@ -181,7 +186,7 @@ function render() {
         const grad = c.createLinearGradient(chartArea.left, 0, chartArea.right, 0);
         WL.forEach((wl, j) => {
           const [r, g, b] = wlToRgb(wl);
-          grad.addColorStop(j / (WL.length - 1), `rgba(${r},${g},${b},0.4)`);
+          grad.addColorStop(j / (totalPoints - 1), `rgba(${r},${g},${b},0.4)`);
         });
         return grad;
       } : 'transparent'
@@ -256,6 +261,8 @@ function renderCards(visibleIdx) {
           <span class="lbl">R:B Ratio</span><span class="val">${d.r?.toFixed(3) ?? '–'}</span>
           <span class="lbl">Blau-Anteil</span><span class="val">${d.b ?? '–'}%</span>
           <span class="lbl">Rot-Anteil</span><span class="val">${d.a ?? '–'}%</span>
+          <span class="lbl">Clear</span><span class="val">${d.c ?? '–'}</span>
+          <span class="lbl">NIR</span><span class="val">${d.i ?? '–'}</span>
         </div>
       </div>
     `;
