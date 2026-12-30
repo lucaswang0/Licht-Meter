@@ -27,19 +27,28 @@ const int I2C_SCL = 2;
 Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
 Adafruit_AS7341 as7341;
 
-// === Display-Canvases (240x320px, Portrait, rotation=0) ===
-// y=0   h=48   Header "Spektrum" (textSize=3, Regenbogen, 10px Luft unten)
-// y=48  h=86   PPFD: Label oben, Balken, Wert unten
-// y=134 h=36   R:B (Zeile 1) + SAT/PAUSE (Zeile 2, farbig)
-// y=170 h=75   Blau-Anteil (Balken + grosse %)
-// y=245 h=75   Rot-Anteil  (Balken + grosse %)
-// -> y=320 ok
-GFXcanvas16 canvasHeader(240, 48);
-GFXcanvas16 canvasPPFD(240, 86);
-GFXcanvas16 canvasRB(240, 36);
-GFXcanvas16 canvasBlau(240, 75);
-GFXcanvas16 canvasRot(240, 75);
-GFXcanvas16 canvasSpecRow(240, 34);
+// === Display palette (RGB565) ===
+// Near-black surface, hairline dividers, one accent colour per screen -- follows the
+// reference layout in file.webp: tiny grey label above a big white value.
+const uint16_t COL_BG    = 0x0000;
+const uint16_t COL_LINE  = 0x2145;  // #24282B hairline
+const uint16_t COL_MUTED = 0x8C92;  // #8A9096 label
+const uint16_t COL_DIM   = 0x5B0C;  // #5A6066 footer
+const uint16_t COL_WHITE = 0xFFFF;
+const uint16_t COL_MINT  = 0x5F13;  // #5FE39B plant accent
+const uint16_t COL_AMBER = 0xF58A;  // #F2B356 status / warning
+const uint16_t COL_SKY   = 0x7DDE;  // #7FB8F0 spectrum accent
+const uint16_t COL_RED   = 0xF2AB;  // #F2555A saturation
+
+// Per-channel colours F1..F8, violet -> dark red like the SPD gradient in the reference
+const uint16_t CH_COLOR[8] = {0x8ADC, 0x2B5C, 0x2619, 0x4E4B, 0xBE47, 0xF447, 0xD9A7, 0xB105};
+
+// Header icons are drawn from plain lines: no icon font, no bitmaps on flash
+enum IconId : uint8_t { ICON_LEAF, ICON_WAVE, ICON_TRIANGLE };
+
+// One full-screen canvas (240x320) replaces the six partial canvases: 153 KB instead of
+// 170 KB, and every screen is composed in one place before a single blit.
+GFXcanvas16 canvas(240, 320);
 
 // === Sensor-Konfiguration ===
 const as7341_color_channel_t CH_ENUM[8] = {
@@ -47,11 +56,6 @@ const as7341_color_channel_t CH_ENUM[8] = {
   AS7341_CHANNEL_480nm_F3, AS7341_CHANNEL_515nm_F4,
   AS7341_CHANNEL_555nm_F5, AS7341_CHANNEL_590nm_F6,
   AS7341_CHANNEL_630nm_F7, AS7341_CHANNEL_680nm_F8,
-};
-
-const uint16_t RAINBOW[8] = {
-  0x780F, 0x001F, 0x03FF, 0x07E0,
-  0xAFE0, 0xFC00, 0xF800, 0xC000,
 };
 
 // === MLR-Koeffizienten fuer PPFD-Berechnung (NUR NOCH VERGLEICHSWERT, siehe "m" im Log) ===
@@ -149,11 +153,11 @@ const float PPFD_MAX = 1000.0f;
 const unsigned long READ_INTERVAL_MS = 1000;
 unsigned long lastRead = 0;
 
-// === Freeze-Status ===
+// === Freeze / screen state ===
 bool frozen         = false;
 static bool sensorOk = false;
-bool spectrumMode   = false;
-bool lastDisplayMode = false;
+enum ScreenId : uint8_t { SCREEN_PLANT = 0, SCREEN_SPECTRUM = 1, SCREEN_CHANNELS = 2, SCREEN_COUNT = 3 };
+uint8_t screenIndex = SCREEN_PLANT;
 
 // === Logging ===
 Preferences preferences;
@@ -174,6 +178,12 @@ unsigned long lastDebounceFreeze = 0;
 unsigned long lastDebounceMod = 0;
 float lastRb  = 0.0f;
 bool  lastSat = false;
+
+// Cached values for the three screens (drawn from these, never straight from the sensor call)
+static uint16_t lastPeakWl   = 0;
+static float    lastCentroid = 0.0f;
+static float    lastRfr      = 0.0f;
+static int      logCount     = 0;
 
 // === Logging Funktionen ===
 
@@ -213,6 +223,7 @@ void logMeasurement(uint16_t* ch, float ppfd, float ppfdMlr, float rb, uint8_t b
   preferences.end();
 
   Serial.println("Datensatz gespeichert (" + String(count + 1) + "/" + String(MAX_RECORDS) + ")");
+  logCount = count + 1;
 }
 
 void printStats() {
@@ -258,6 +269,7 @@ void clearData() {
   preferences.clear();
   preferences.putInt("count", 0);
   preferences.end();
+  logCount = 0;
   Serial.println("Alle Daten geloescht!");
   printStats();
 }
@@ -285,110 +297,244 @@ void handleSerialCommands() {
 
 // === Hilfsfunktionen ===
 
-void drawPPFD(float ppfd, bool sat) {
-  canvasPPFD.fillScreen(ST77XX_BLACK);
-
-  canvasPPFD.setTextSize(2);
-  canvasPPFD.setTextColor(ST77XX_YELLOW);
-  canvasPPFD.setCursor(10, 1);
-  canvasPPFD.print("PPFD");
-
-  const int bX = 6, bY = 18, bW = 228, bH = 22;
-  uint16_t barColor = sat ? ST77XX_RED : ST77XX_GREEN;
-  float frac = ppfd / PPFD_MAX;
-  if (frac > 1.0f) frac = 1.0f;
-  if (frac < 0.0f) frac = 0.0f;
-  canvasPPFD.drawRect(bX, bY, bW, bH, ST77XX_YELLOW);
-  int fillW = (int)(frac * (bW - 2));
-  if (fillW > 0) canvasPPFD.fillRect(bX + 1, bY + 1, fillW, bH - 2, barColor);
-
-  char buf[8];
-  snprintf(buf, sizeof(buf), "%d", (int)ppfd);
-  canvasPPFD.setTextSize(4);
-  canvasPPFD.setTextColor(ST77XX_YELLOW);
-  canvasPPFD.setCursor((240 - (int)strlen(buf) * 24) / 2, 42);
-  canvasPPFD.print(buf);
-
-  tft.drawRGBBitmap(0, 48, canvasPPFD.getBuffer(), 240, 86);
+// Built-in font metrics: advance = 6 px per char, line height = 8 px, scaled by size
+int getTextWidth(const char* text, uint8_t size) {
+  return (int)strlen(text) * 6 * size;
 }
 
-void drawRB(float rb, bool sat, bool paused) {
-  canvasRB.fillScreen(ST77XX_BLACK);
+void drawText(int x, int y, const char* text, uint16_t color, uint8_t size) {
+  canvas.setTextSize(size);
+  canvas.setTextColor(color);
+  canvas.setCursor(x, y);
+  canvas.print(text);
+}
 
+// The 5x7 built-in font has no bold face: a second pass offset by one pixel fakes the weight
+void drawBoldText(int x, int y, const char* text, uint16_t color, uint8_t size) {
+  drawText(x, y, text, color, size);
+  drawText(x + 1, y, text, color, size);
+}
+
+void drawRightText(int right, int y, const char* text, uint16_t color, uint8_t size) {
+  drawBoldText(right - getTextWidth(text, size), y, text, color, size);
+}
+
+void drawHairline(int y) {
+  canvas.fillRect(10, y, 220, 1, COL_LINE);
+}
+
+void drawChip(int x, int y, const char* label, bool active) {
+  uint16_t color = active ? COL_AMBER : COL_DIM;
+  canvas.drawRoundRect(x, y, getTextWidth(label, 1) + 10, 15, 4, color);
+  drawText(x + 5, y + 4, label, color, 1);
+}
+
+void drawHeaderIcon(IconId icon) {
+  switch (icon) {
+    case ICON_LEAF:
+      canvas.drawLine(13, 25, 17, 17, COL_MINT);
+      canvas.drawLine(17, 17, 25, 13, COL_MINT);
+      canvas.drawLine(25, 13, 25, 21, COL_MINT);
+      canvas.drawLine(25, 21, 21, 25, COL_MINT);
+      canvas.drawLine(21, 25, 13, 25, COL_MINT);
+      canvas.drawLine(15, 24, 23, 16, COL_MINT);
+      break;
+    case ICON_WAVE:
+      canvas.drawLine(10, 23, 13, 23, COL_SKY);
+      canvas.drawLine(13, 23, 16, 14, COL_SKY);
+      canvas.drawLine(16, 14, 19, 23, COL_SKY);
+      canvas.drawLine(19, 23, 22, 17, COL_SKY);
+      canvas.drawLine(22, 17, 25, 23, COL_SKY);
+      canvas.drawLine(25, 23, 29, 23, COL_SKY);
+      break;
+    default:
+      canvas.drawLine(17, 12, 25, 24, COL_AMBER);
+      canvas.drawLine(25, 24, 9, 24, COL_AMBER);
+      canvas.drawLine(9, 24, 17, 12, COL_AMBER);
+      break;
+  }
+}
+
+void drawScreenHeader(IconId icon, const char* title, bool paused) {
+  drawHeaderIcon(icon);
+  drawBoldText(31, 8, title, COL_WHITE, 2);
+
+  uint16_t statusColor = paused ? COL_AMBER : (sensorOk ? COL_MINT : COL_RED);
+  const char* status = paused ? "PAUSE" : (sensorOk ? "LIVE" : "OFF");
+  canvas.fillCircle(198, 15, 2, statusColor);
+  drawText(204, 12, status, statusColor, 1);
+  drawHairline(34);
+}
+
+// Screen 1 -- plant light: PPFD as the single hero value, R:FR beside it, key facts below
+void drawScreenPlant() {
   char buf[16];
-  snprintf(buf, sizeof(buf), "R:B = %.2f", rb);
-  canvasRB.setTextSize(2);
-  canvasRB.setTextColor(ST77XX_BLUE);
-  canvasRB.setCursor(6, 1);
-  canvasRB.print(buf);
+  drawScreenHeader(ICON_LEAF, "PLANT LIGHT", frozen);
 
-  if (sat) {
-    canvasRB.setTextColor(ST77XX_RED);
-    canvasRB.setCursor(6, 19);
-    canvasRB.print("SAT!");
-  }
-  if (paused) {
-    canvasRB.setTextColor(ST77XX_YELLOW);
-    canvasRB.setCursor(240 - 5 * 12, 19);
-    canvasRB.print("PAUSE");
-  }
+  drawText(12, 42, "PPFD", COL_MUTED, 1);
+  if (lastPpfd >= 100.0f) snprintf(buf, sizeof(buf), "%.0f", lastPpfd);
+  else                   snprintf(buf, sizeof(buf), "%.1f", lastPpfd);
+  drawBoldText(12, 52, buf, COL_WHITE, 4);
+  drawText(12, 86, "umol/m2/s", COL_MUTED, 1);
 
-  tft.drawRGBBitmap(0, 134, canvasRB.getBuffer(), 240, 36);
+  drawText(132, 42, "R/FR", COL_MUTED, 1);
+  snprintf(buf, sizeof(buf), "%.2f", lastRfr);
+  drawBoldText(132, 54, buf, COL_WHITE, 3);
+  drawText(132, 80, "630/680", COL_DIM, 1);
+  drawHairline(100);
+
+  drawText(12, 112, "PEAK", COL_MUTED, 1);
+  snprintf(buf, sizeof(buf), "%u nm", (unsigned)lastPeakWl);
+  drawRightText(232, 110, buf, COL_WHITE, 2);
+  drawHairline(132);
+
+  drawText(12, 140, "CENTROID", COL_MUTED, 1);
+  snprintf(buf, sizeof(buf), "%u nm", (unsigned)(lastCentroid + 0.5f));
+  drawRightText(232, 138, buf, COL_WHITE, 2);
+  drawHairline(160);
+
+  drawText(12, 168, "BLUE / RED", COL_MUTED, 1);
+  snprintf(buf, sizeof(buf), "%u%% / %u%%", (unsigned)lastBluePct, (unsigned)lastRedPct);
+  drawRightText(232, 166, buf, COL_WHITE, 2);
+  drawHairline(188);
+
+  drawText(12, 196, "CLEAR / NIR", COL_MUTED, 1);
+  snprintf(buf, sizeof(buf), "%u / %u", (unsigned)lastClear, (unsigned)lastNir);
+  drawRightText(232, 194, buf, COL_WHITE, 2);
+  drawHairline(216);
+
+  drawText(12, 226, "PPFD SCALE 0-1000", COL_MUTED, 1);
+  canvas.drawRect(12, 238, 216, 7, COL_LINE);
+  int fillW = (int)(lastPpfd / PPFD_MAX * 214.0f);
+  if (fillW < 0) fillW = 0;
+  if (fillW > 214) fillW = 214;
+  if (fillW > 0) canvas.fillRect(13, 239, fillW, 5, lastSat ? COL_RED : COL_MINT);
+  drawText(12, 250, "0", COL_DIM, 1);
+  drawText(110, 250, "500", COL_DIM, 1);
+  drawRightText(228, 250, "1000", COL_DIM, 1);
+  drawHairline(266);
+
+  drawChip(12, 274, "PAUSE", frozen);
+  drawChip(58, 274, "SAT", lastSat);
+  snprintf(buf, sizeof(buf), "LOG %d/1000", logCount);
+  drawRightText(232, 276, buf, COL_MUTED, 1);
+
+  drawText(12, 306, "GAIN 1x 100ms ASTEP 999", COL_DIM, 1);
+  drawRightText(232, 306, sensorOk ? "AS7341 OK" : "NO SENSOR", COL_DIM, 1);
 }
 
-void drawColorSection(GFXcanvas16* canvas, int y_tft,
-                      uint8_t pct, uint16_t color) {
-  canvas->fillScreen(ST77XX_BLACK);
+// Screen 2 -- spectrum: SPD curve over eight channels plus a gradient band
+void drawScreenSpectrum() {
+  char buf[16];
+  drawScreenHeader(ICON_WAVE, "SPECTRUM", frozen);
 
-  const int bX = 6, bW = 228, bH = 14;
-  canvas->drawRect(bX, 0, bW, bH, ST77XX_WHITE);
-  int fillW = (int)((float)pct / 100.0f * (bW - 2));
-  if (fillW > 0) canvas->fillRect(bX + 1, 1, fillW, bH - 2, color);
+  drawText(12, 42, "PEAK (nm)", COL_MUTED, 1);
+  snprintf(buf, sizeof(buf), "%u", (unsigned)lastPeakWl);
+  drawBoldText(12, 52, buf, COL_WHITE, 3);
+  drawText(12, 84, "CENTROID", COL_MUTED, 1);
+  snprintf(buf, sizeof(buf), "%u", (unsigned)(lastCentroid + 0.5f));
+  drawBoldText(12, 94, buf, COL_WHITE, 3);
+  drawText(12, 126, "SATURATED", COL_MUTED, 1);
+  drawBoldText(12, 136, lastSat ? "YES" : "NO", lastSat ? COL_RED : COL_MUTED, 2);
 
-  char buf[6];
-  snprintf(buf, sizeof(buf), "%d%%", pct);
-  canvas->setTextSize(4);
-  canvas->setTextColor(color);
-  canvas->setCursor((240 - (int)strlen(buf) * 24) / 2, 20);
-  canvas->print(buf);
-
-  tft.drawRGBBitmap(0, y_tft, canvas->getBuffer(), 240, 75);
-}
-
-void drawSpectrum(uint16_t* ch) {
-  const char* labels[8] = {"F1 415nm", "F2 445nm", "F3 480nm", "F4 515nm",
-                           "F5 555nm", "F6 590nm", "F7 630nm", "F8 680nm"};
-  uint16_t colors[8] = {0x780F, 0x001F, 0x03FF, 0x07E0,
-                        0xAFE0, 0xFC00, 0xF800, 0xC000};
+  drawText(96, 42, "SPD %", COL_MUTED, 1);
+  const int cx0 = 100, cx1 = 230, cyTop = 56, cyBot = 192;
+  canvas.drawFastHLine(cx0, cyTop, cx1 - cx0 + 1, COL_LINE);
+  canvas.drawFastHLine(cx0, 124, cx1 - cx0 + 1, COL_LINE);
+  canvas.drawFastHLine(cx0, cyBot, cx1 - cx0 + 1, COL_LINE);
+  drawRightText(96, 51, "100", COL_DIM, 1);
+  drawRightText(96, 119, "50", COL_DIM, 1);
+  drawRightText(96, 187, "0", COL_DIM, 1);
 
   uint16_t maxVal = 0;
-  for (int i = 0; i < 8; i++) if (ch[i] > maxVal) maxVal = ch[i];
-  if (maxVal < 5) maxVal = 5000;
+  for (int i = 0; i < 8; i++) if (lastCh[i] > maxVal) maxVal = lastCh[i];
+  if (maxVal < 5) maxVal = 5;
+
+  int px[8], py[8];
+  for (int i = 0; i < 8; i++) {
+    px[i] = cx0 + (i * (cx1 - cx0)) / 7;
+    py[i] = cyBot - (int)((float)lastCh[i] / (float)maxVal * (float)(cyBot - cyTop));
+  }
+  for (int i = 0; i < 7; i++) {
+    canvas.drawLine(px[i], py[i], px[i + 1], py[i + 1], CH_COLOR[i]);
+    canvas.drawLine(px[i], py[i] + 1, px[i + 1], py[i + 1] + 1, CH_COLOR[i + 1]);
+  }
+  for (int i = 0; i < 8; i++) canvas.fillRect(px[i] - 1, py[i] - 1, 2, 2, CH_COLOR[i]);
+
+  drawText(91, 196, "415", COL_DIM, 1);
+  drawText(165, 196, "555", COL_DIM, 1);
+  drawText(212, 196, "680", COL_DIM, 1);
+  drawHairline(212);
+
+  const int bx = 12, by = 222, bw = 216, bh = 9;
+  for (int i = 0; i < 8; i++) {
+    int sx = bx + (i * bw) / 8;
+    int sw = bx + ((i + 1) * bw) / 8 - sx;
+    canvas.fillRect(sx, by, sw, bh, CH_COLOR[i]);
+  }
+  for (int i = 1; i < 8; i++) canvas.drawFastVLine(bx + (i * bw) / 8, by, bh, COL_BG);
 
   for (int i = 0; i < 8; i++) {
-    canvasSpecRow.fillScreen(ST77XX_BLACK);
-
-    canvasSpecRow.setTextSize(1);
-    canvasSpecRow.setTextColor(ST77XX_WHITE);
-    canvasSpecRow.setCursor(4, 0);
-    canvasSpecRow.print(labels[i]);
-
-    int bX = 75, bY = 1, bW = 160, bH = 18;
-    canvasSpecRow.drawRect(bX, bY, bW, bH, ST77XX_WHITE);
-    int pct = (int)((float)ch[i] / maxVal * 100.0f);
-    int fillW = (int)((float)pct / 100.0f * (bW - 2));
-    if (fillW > 0) canvasSpecRow.fillRect(bX + 1, bY + 1, fillW, bH - 2, colors[i]);
-
-    char buf[8];
-    snprintf(buf, sizeof(buf), "%d%%", pct);
-    canvasSpecRow.setTextSize(1);
-    canvasSpecRow.setTextColor(colors[i]);
-    canvasSpecRow.setCursor(238 - (int)strlen(buf) * 6, 5);
-    canvasSpecRow.print(buf);
-
-    int y_tft = 48 + i * 34;
-    tft.drawRGBBitmap(0, y_tft, canvasSpecRow.getBuffer(), 240, 34);
+    int x = 12 + i * 27;
+    snprintf(buf, sizeof(buf), "F%d", i + 1);
+    drawText(x, 240, buf, COL_MUTED, 1);
+    snprintf(buf, sizeof(buf), "%d", (int)((float)lastCh[i] / (float)maxVal * 100.0f));
+    drawText(x, 250, buf, CH_COLOR[i], 1);
   }
+
+  drawHairline(268);
+  drawText(12, 278, "AGC 1x 100ms", COL_MUTED, 1);
+  drawRightText(232, 278, "380-780nm", COL_DIM, 1);
+  drawText(12, 306, "BTN MODE = NEXT", COL_DIM, 1);
+  snprintf(buf, sizeof(buf), "UP %lus", millis() / 1000);
+  drawRightText(232, 306, buf, COL_DIM, 1);
+}
+
+// Screen 3 -- raw counts: dense 4x2 KPI grid, relative percentage on the right
+void drawScreenChannels() {
+  char buf[16];
+  drawScreenHeader(ICON_TRIANGLE, "CHANNELS", frozen);
+
+  uint16_t maxVal = 0;
+  for (int i = 0; i < 8; i++) if (lastCh[i] > maxVal) maxVal = lastCh[i];
+  if (maxVal < 5) maxVal = 5;
+
+  for (int r = 0; r < 4; r++) {
+    for (int c = 0; c < 2; c++) {
+      int idx = r * 2 + c;
+      int x = 18 + c * 112;
+      int y = 40 + r * 62;
+      canvas.fillRect(x - 8, y + 4, 2, 40, CH_COLOR[idx]);
+      snprintf(buf, sizeof(buf), "F%d  %unm", idx + 1, (unsigned)CENTER_WL_NM[idx]);
+      drawText(x, y + 2, buf, COL_MUTED, 1);
+      snprintf(buf, sizeof(buf), "%u", (unsigned)lastCh[idx]);
+      drawBoldText(x, y + 12, buf, COL_WHITE, 3);
+      snprintf(buf, sizeof(buf), "%d%%", (int)((float)lastCh[idx] / (float)maxVal * 100.0f));
+      drawRightText(x + 94, y + 30, buf, COL_DIM, 1);
+    }
+    if (r < 3) drawHairline(40 + r * 62 + 48);
+  }
+
+  drawHairline(270);
+  snprintf(buf, sizeof(buf), "CLEAR %u", (unsigned)lastClear);
+  drawText(12, 280, buf, COL_MUTED, 1);
+  snprintf(buf, sizeof(buf), "NIR %u", (unsigned)lastNir);
+  drawRightText(120, 280, buf, COL_MUTED, 1);
+  snprintf(buf, sizeof(buf), "LOG %d", logCount);
+  drawRightText(232, 280, buf, COL_MUTED, 1);
+  snprintf(buf, sizeof(buf), "SAT LIMIT %lu", (unsigned long)SAT_THRESHOLD);
+  drawText(12, 306, buf, COL_DIM, 1);
+  drawRightText(232, 306, "RAW COUNTS", COL_DIM, 1);
+}
+
+void drawActiveScreen() {
+  canvas.fillScreen(COL_BG);
+  switch (screenIndex) {
+    case SCREEN_SPECTRUM: drawScreenSpectrum(); break;
+    case SCREEN_CHANNELS: drawScreenChannels(); break;
+    default:              drawScreenPlant();    break;
+  }
+  tft.drawRGBBitmap(0, 0, canvas.getBuffer(), 240, 320);
 }
 
 // === Setup ===
@@ -418,17 +564,6 @@ void setup() {
 
   if (!as7341.begin()) {
     Serial.println("AS7341: nicht gefunden!");
-    // Fehlermeldung auf Display
-    tft.setTextSize(2);
-    tft.setTextColor(ST77XX_RED);
-    tft.setCursor(10, 60);
-    tft.println("Kein Sensor");
-    tft.setCursor(10, 85);
-    tft.println("erkannt!");
-    tft.setTextSize(1);
-    tft.setTextColor(ST77XX_YELLOW);
-    tft.setCursor(10, 120);
-    tft.println("Kein Sensor erkannt");
   } else {
     Serial.println("AS7341: gefunden");
     sensorOk = true;
@@ -439,19 +574,12 @@ void setup() {
 
   computePpfdWeights();
 
-  canvasHeader.fillScreen(ST77XX_BLACK);
-  canvasHeader.setTextSize(3);
-  const char* title = "Spektrum";
-  int x = (240 - (int)strlen(title) * 18) / 2;
-  for (size_t i = 0; i < strlen(title); i++) {
-    canvasHeader.setTextColor(RAINBOW[i % 8]);
-    canvasHeader.setCursor(x, 7);
-    canvasHeader.print(title[i]);
-    x += 18;
-  }
-  tft.drawRGBBitmap(0, 0, canvasHeader.getBuffer(), 240, 48);
+  preferences.begin(LOG_NAMESPACE, true);
+  logCount = preferences.getInt("count", 0);
+  preferences.end();
 
   printStats();
+  drawActiveScreen();
   Serial.println("Befehle: LOG, CLEAR, STATS, HELP");
 }
 
@@ -462,7 +590,7 @@ void loop() {
       millis() - lastDebounceFreeze > 200) {
     frozen = !frozen;
     lastDebounceFreeze = millis();
-    if (!spectrumMode) drawRB(lastRb, lastSat, frozen);
+    drawActiveScreen();  // redraw so the PAUSE chip and status dot follow the state
   }
   lastBtnState = btnNow;
 
@@ -471,8 +599,9 @@ void loop() {
   bool btnMode = digitalRead(BTN_MODE);
   if (btnMode == LOW && lastBtnMode == HIGH &&
       millis() - lastDebounceMod > 200 && !frozen) {
-    spectrumMode = !spectrumMode;
+    screenIndex = (uint8_t)((screenIndex + 1) % SCREEN_COUNT);
     lastDebounceMod = millis();
+    drawActiveScreen();
   }
   lastBtnMode = btnMode;
 
@@ -530,6 +659,23 @@ void loop() {
     if (ch[i] > SAT_THRESHOLD) sat = true;
   }
 
+  // Peak channel and spectral centroid straight from the eight channel counts (no fit,
+  // no invented data -- both values follow directly from what the sensor delivers).
+  uint16_t peakIdx = 0;
+  uint32_t maxRaw = 0;
+  uint32_t chSum = 0;
+  float centroidAcc = 0.0f;
+  for (int i = 0; i < 8; i++) {
+    if (ch[i] > maxRaw) { maxRaw = ch[i]; peakIdx = (uint16_t)i; }
+    chSum += ch[i];
+    centroidAcc += CENTER_WL_NM[i] * (float)ch[i];
+  }
+  uint16_t peakWl = (uint16_t)(CENTER_WL_NM[peakIdx] + 0.5f);
+  float centroid = (chSum > 0) ? centroidAcc / (float)chSum : 0.0f;
+
+  // R:FR approximated by F7 (630 nm) / F8 (680 nm), the closest pair this sensor offers
+  float rfr = (ch[7] > 0) ? (float)ch[6] / (float)ch[7] : 0.0f;
+
   for (int i = 0; i < 8; i++) lastCh[i] = ch[i];
   lastClear = clearVal;
   lastNir   = nirVal;
@@ -540,21 +686,9 @@ void loop() {
   lastSatStatus = sat;
   lastRb  = rb;
   lastSat = sat;
+  lastPeakWl = peakWl;
+  lastCentroid = centroid;
+  lastRfr = rfr;
 
-  if (spectrumMode != lastDisplayMode) {
-    tft.fillScreen(ST77XX_BLACK);
-    lastDisplayMode = spectrumMode;
-  }
-
-  if (!frozen) {
-    if (spectrumMode) {
-      tft.drawRGBBitmap(0, 0, canvasHeader.getBuffer(), 240, 48);
-      drawSpectrum(ch);
-    } else {
-      drawPPFD(ppfd, sat);
-      drawRB(rb, sat, false);
-      drawColorSection(&canvasBlau, 170, bluePct, 0x001F);
-      drawColorSection(&canvasRot,  245, redPct,  0xF800);
-    }
-  }
+  if (!frozen) drawActiveScreen();
 }

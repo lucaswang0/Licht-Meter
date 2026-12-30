@@ -62,45 +62,50 @@ ESP32-C3              Tasten
 
 ### Display-Modi
 
-#### 1. Summary-Modus (Standard)
-Zeigt Zusammenfassung der Messwerte:
-- **PPFD**: Photosynthetically Active Radiation (0-1000 μmol/m²/s)
-- **R:B Ratio**: Verhaeltnis Rot zu Blau
-- **Blau-Anteil**: Prozentsatz der blauen Spektralanteile
-- **Rot-Anteil**: Prozentsatz der roten Spektralanteile
-- **SAT**: Saturation-Warnung (wenn Sensor ueberlastet)
-- **PAUSE**: Zeigt an, wenn Display gefroren ist
+Die Oberflaeche folgt dem Layout-Referenzbild `file.webp`: schwarzer Grund, Haarlinien,
+kleine graue Labels ueber grossen weissen Werten, pro Bildschirm eine Akzentfarbe
+(Pflanzenlicht = gruen, Spektrum = blau, Kanaele = bernstein). Alle Beschriftungen sind
+bewusst kurz und englisch, damit sie bei 240 px Breite lesbar bleiben.
 
-#### 2. Spectrum-Modus
-Zeigt alle 8 Spektral-Kanaele als Balkendiagramme:
-- **F1**: 415nm (Violett)
-- **F2**: 445nm (Blau)
-- **F3**: 480nm (Zyan)
-- **F4**: 515nm (Gruen)
-- **F5**: 555nm (Gelb)
-- **F6**: 590nm (Orange)
-- **F7**: 630nm (Rot)
-- **F8**: 680nm (Dunkelrot)
+#### 1. Plant Light (Standard)
+- **PPFD**: Photosynthetically Active Radiation (0-1000 μmol/m²/s) als Hauptwert
+- **R/FR**: Verhaeltnis F7 (630 nm) / F8 (680 nm)
+- **PEAK / CENTROID**: Kanal mit dem hoechsten Rohwert bzw. spektraler Schwerpunkt (nm)
+- **BLUE / RED**: Prozentualer Anteil der blauen (F1-F3) und roten (F7-F8) Kanaele
+- **CLEAR / NIR**: Rohwerte des breitbandigen und des ~910-nm-Kanals
+- **PPFD SCALE**: Balken 0-1000 μmol/m²/s
+- **PAUSE / SAT**: Status-Chips (Pause aktiv, Sensor gesaettigt)
+- **Fusszeile**: Sensorstatus
 
-Alle Werte in Prozent relativ zum staerksten Kanal.
+#### 2. Spectrum
+- **PEAK / CENTROID**: Peak-Wellenlaenge und spektraler Schwerpunkt
+- **SATURATED**: Saettigungswarnung (YES/NO)
+- **SPD %**: Spektralkurve ueber die 8 Kanaele mit Gitterlinien 0/50/100 und
+  Achsenbeschriftung 415/555/680 nm
+- **Farbband**: Farbverlauf der 8 Kanaele von 415 bis 680 nm
+- **F1-F8**: Prozentwerte relativ zum staerksten Kanal
+
+#### 3. Channels
+- **F1-F8**: Rohwerte (counts) als 4x2-Raster, jeweils mit Wellenlaenge und Prozentanteil
+- **CLEAR / NIR / LOG**: Breitband-Kanal, NIR-Kanal und Anzahl gespeicherter Datensaetze
+- **Fusszeile**: Saettigungsschwelle (SAT LIMIT)
 
 ### Tasten und ihre Funktionen
 
 #### BTN_FREEZE (GPIO4) - Pausieren
 - **Kurzes Druecken**: Schaltet Pause ein/aus
-- **Effekt**: Display zeigt "PAUSE" und aktualisiert nicht mehr
+- **Effekt**: Status zeigt "PAUSE" (bernstein) und das Display aktualisiert nicht mehr
 - **Bemerkung**: Waehrend Pause ist aktiv, kann nicht zwischen Modi umgeschaltet werden
-- **In beiden Modi verfuegbar**: Ja
+- **In allen Modi verfuegbar**: Ja
 
 #### BTN_MODE (GPIO5) - Modus wechseln
-- **Kurzes Druecken**: Wechselt zwischen Summary und Spectrum
-- **Effekt**: Display wechselt zur anderen Ansicht
+- **Kurzes Druecken**: Wechselt zyklisch zwischen Plant Light, Spectrum und Channels
+- **Effekt**: Display zeichnet sofort den naechsten Bildschirm
 - **Bemerkung**: Funktioniert nur wenn Pause NICHT aktiv ist
-- **Verzoegerung**: Bis zu 1 Sekunde bis Wechsel sichtbar (beim naechsten Sensor-Read)
 
 #### BTN_LOG (GPIO6) - Daten speichern
 - **Kurzes Druecken**: Speichert aktuelle Messwerte in Flash
-- **Feedback**: Serial-Ausgabe zeigt Bestaetigungsmeldung
+- **Feedback**: Zaehler "LOG n/1000" im Display (Plant-Light- und Channels-View) und Serial-Ausgabe
 - **Kapazitaet**: Bis zu 1000 Datensaetze moglich
 - **Speicher**: Nutzt 75% des freien Flash-Speichers
 
@@ -153,7 +158,7 @@ Beim Einschalten:
 1. Serial-Ausgabe mit Erklaerung
 2. AS7341-Sensor wird initialisiert
 3. Logging-Statistik wird angezeigt
-4. Summary-View wird angezeigt (bereit fuer erste Messung)
+4. Plant-Light-View wird angezeigt (bereit fuer erste Messung)
 
 ## Sensor-Kalibrierung und Parameter
 
@@ -260,7 +265,7 @@ Im Ordner `html/` befindet sich ein interaktives Web-Tool zur Visualisierung der
 # https://platformio.org/
 
 # Projekt klonen
-git clone https://github.com/DEIN_USERNAME/Licht-Meter.git
+git clone git@github.com:lucaswang0/Licht-Meter.git
 cd Licht-Meter
 
 # Kompilieren und hochladen
