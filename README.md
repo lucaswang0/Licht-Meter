@@ -7,7 +7,7 @@ Ein tragbarer Spektralsensor mit Live-Datenübertragung und Logging für die Mes
 ### Komponenten
 - **MCU**: ESP32-S3 DevKitC-1 (Modul N16R8: 16 MB Flash, 8 MB PSRAM)
 - **Sensor**: AS7341-V2 (10-Kanal Spektralsensor, I2C)
-- **Display**: GMT020-02 (ST7789, 240x320px, Portrait)
+- **Display**: GMT020-02 (ST7789, 320x240 px, Querformat)
 - **Tasten**: 3x Momentschalter (Taster)
 - **Verbindung**: Micro-USB für Stromversorgung und Datenübertragung
 
@@ -36,10 +36,17 @@ Ein tragbarer Spektralsensor mit Live-Datenübertragung und Logging für die Mes
 - **Backlight**: GPIO42, wird in `setup()` nach dem JTAG-Reset der Pins auf HIGH gesetzt
   (GPIO39-42 sind auf dem S3 die JTAG-Pins MTCK/MTDO/MTDI/MTMS)
 
-#### Display-Orientierung
-- `tft.setRotation(2)` legt die Ausrichtung fest, danach wird MADCTL zusaetzlich mit dem
-  MX-Bit beschrieben (`0x40`), damit das Bild horizontal gespiegelt wird. Fuer eine
-  vertikale Spiegelung stattdessen das MY-Bit setzen (`0x80`).
+#### Display-Orientierung und Farben
+- `tft.setRotation(1)` dreht das Panel um 90 Grad, die logische Aufloesung wird 320x240
+  (Querformat).
+- MADCTL wird zusaetzlich mit MX|MY|MV|BGR (`0xE8`) beschrieben: das Panel ist
+  gegenueber der ueblichen Richtung eingebaut (Spiegelung) und liefert die Farben in
+  BGR-Reihenfolge -- ohne BGR-Bit sind Rot und Blau vertauscht.
+- Falls das Bild nach dem Start kopfsteht oder gespiegelt ist, `LANDSCAPE_ROT` (1 oder 3)
+  bzw. das MX-Bit in `LANDSCAPE_MADCTL` in `src/main.cpp` anpassen -- vier Kombinationen
+  decken alle Richtungen ab.
+- Die ST7789-Init-Tabelle von Adafruit sendet INVON, dadurch erscheint dieses Panel
+  weiss auf schwarz-negativ; `setup()` schickt deshalb `tft.invertDisplay(false)`.
 
 ## Schaltschema
 
@@ -72,41 +79,49 @@ ESP32-S3              Tasten
 
 Die Oberflaeche folgt dem Layout-Referenzbild `file.png`: schwarzer Grund, Haarlinien,
 kleine graue Labels ueber grossen weissen Werten, pro Bildschirm eine Akzentfarbe
-(Pflanzenlicht = gruen, Spektrum = blau, Kanaele/Profidaten = bernstein). Jeder Bildschirm
-ist eine eigenstaendige Karte; alle Beschriftungen sind bewusst kurz und englisch, damit
-sie bei 240 px Breite lesbar bleiben.
+(Pflanzenlicht = gruen, Spektrum = blau, Kanaele/Profidaten = bernstein). Alle vier
+Bildschirme sind Karten-Layouts im Querformat 320x240. Die Labels sind chinesisch
+(aus dem Punktmatrix-Subset `include/cn_font.h`, ca. 8 KB), die Zahlen zeichnet weiterhin
+die eingebaute ASCII-Schrift.
 
-#### 1. Plant Light (Standard)
-- **PPFD**: Photosynthetically Active Radiation (0-1000 μmol/m²/s) als Hauptwert
+#### Chinesische Schrift
+`include/cn_font.h` wird von `tools/gen_cn_font.py` erzeugt: das Skript sammelt alle
+CJK-Zeichen aus den String-Literalen in `src/main.cpp`, rendert sie mit Microsoft YaHei
+in 12 px / 16 px und schreibt sie als C-Arrays. Nach Textaenderungen einfach
+`python tools/gen_cn_font.py` erneut ausfuehren (benoetigt Pillow).
+
+#### 1. Pflanzenlicht (Standard)
+- **PPFD**: Photosynthetically Active Radiation (0-1000 μmol/m²/s) als Hauptwert,
+  darunter der Balken 0-1000 μmol/m²/s
 - **R/FR**: Verhaeltnis F7 (630 nm) / F8 (680 nm)
 - **PEAK / CENTROID**: Kanal mit dem hoechsten Rohwert bzw. spektraler Schwerpunkt (nm)
-- **BLUE / RED**: Prozentualer Anteil der blauen (F1-F3) und roten (F7-F8) Kanaele
-- **CLEAR / NIR**: Rohwerte des breitbandigen und des ~910-nm-Kanals
-- **PPFD SCALE**: Balken 0-1000 μmol/m²/s
-- **PAUSE / SAT**: Status-Chips (Pause aktiv, Sensor gesaettigt)
-- **Fusszeile**: Sensorstatus
+- **SAETTIGUNG**: gesaettigt ja/nein
+- **Fusszeile**: Gain und Integrationszeit, Sensorstatus
 
-#### 2. Spectrum
-- **PEAK / CENTROID**: Peak-Wellenlaenge und spektraler Schwerpunkt
-- **SATURATED**: Saettigungswarnung (YES/NO)
-- **SPD %**: Spektralkurve ueber die 8 Kanaele mit Gitterlinien 0/50/100 und
-  Achsenbeschriftung 415/555/680 nm
+#### 2. Spektrum
+- **Obere drei Felder**: Peak-Wellenlaenge, spektraler Schwerpunkt, Saettigung
+- **RELATIVE INTENSITAET**: Spektralkurve ueber die 8 Kanaele mit Gitterlinien
+  0/50/100 und Achsenbeschriftung 415/555/680 nm
 - **Farbband**: Farbverlauf der 8 Kanaele von 415 bis 680 nm
-- **F1-F8**: Prozentwerte relativ zum staerksten Kanal
+- **Fusszeile**: Kanalanzahl und Wellenbereich, Integrationszeit
 
-#### 3. Channels
+#### 3. Kanaele
 - **F1-F8**: Rohwerte (counts) als 4x2-Raster, jeweils mit Wellenlaenge und Prozentanteil
 - **CLEAR / NIR / LOG**: Breitband-Kanal, NIR-Kanal und Anzahl gespeicherter Datensaetze
-- **Fusszeile**: Saettigungsschwelle (SAT LIMIT)
+- **Fusszeile**: Saettigungsschwelle und Hinweis auf Rohwerte
 
-#### 4. Pro Data
-- **PEAK / CENTROID**: Peak-Wellenlaenge und spektraler Schwerpunkt (nm)
-- **BLUE / RED**: Prozentualer Anteil (415-480 nm bzw. 630-680 nm)
+#### 4. Profidaten
+- **PEAK / CENTROID / BLAU / ROT**: direkt aus den 8 Kanaelen berechnet
 - **R/FR / R:B**: Verhaeltnis 630/680 nm bzw. Rot/Blau
-- **CLEAR / NIR**: Rohwerte des breitbandigen und des NIR-Kanals
-- **SAT LIMIT**: aus ATIME/ASTEP berechnete Saettigungsschwelle
+- **CLEAR / NIR / SAT LIMIT**: Breitband-Kanal, NIR-Kanal, ADC-Saettigungsschwelle
 - **Hinweis**: CCT, Duv, Ra und R1-R14 fehlen bewusst -- dafuer waere ein vollstaendiges
   SPD mit 5-nm-Aufloesung noetig, das die 8 Breitbandkanaele des AS7341 nicht liefern
+
+### Farbtest-Seite
+Mit `TEST_COLORS = true` in `src/main.cpp` zeigen alle Bildschirme statt der UI sieben
+Farbbalken (rot, orange, gelb, gruen, cyan, blau, violett) samt RGB565- und RGB-Werten.
+Damit laesst sich die Kanalfolge des Panels pruefen (dieses Panel ist BGR, daher das
+BGR-Bit in MADCTL). Nach der Pruefung wieder auf `false` setzen.
 
 ### Tasten und ihre Funktionen
 
