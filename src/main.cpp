@@ -8,20 +8,20 @@
 #include <Preferences.h>
 #include <ArduinoJson.h>
 
-// === Pin-Definitionen ===
+// === Pin-Definitionen (ESP32-S3 N16R8) ===
 const int I2C_SDA = 3;
 const int I2C_SCL = 2;
 
-#define TFT_SCLK    0
-#define TFT_MOSI    1
-#define TFT_RST     10
-#define TFT_DC       9
-#define TFT_CS       8
-#define LED_OUT_PIN  0
+#define TFT_SCLK    21
+#define TFT_MOSI    47
+#define TFT_RST     45
+#define TFT_DC       40
+#define TFT_CS       41
+#define TFT_BL       42   // Display-Backlight
 
-#define BTN_FREEZE   4
-#define BTN_MODE     5
-#define BTN_LOG      6
+#define BTN_FREEZE   39
+#define BTN_MODE     38
+#define BTN_LOG      48
 
 // === Objekte ===
 Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
@@ -545,20 +545,28 @@ void setup() {
 
   Wire.begin(I2C_SDA, I2C_SCL);
 
-  pinMode(LED_OUT_PIN, OUTPUT);
-  digitalWrite(LED_OUT_PIN, LOW);
+  // GPIO 39/40/41/42 sind auf dem S3 die JTAG-Pins (MTCK/MTDO/MTDI/MTMS) — vor Nutzung
+  // als GPIO explizit freigeben
+  gpio_reset_pin(GPIO_NUM_39);
+  gpio_reset_pin(GPIO_NUM_40);
+  gpio_reset_pin(GPIO_NUM_41);
+  gpio_reset_pin(GPIO_NUM_42);
 
-  // GPIO 4/5/6 sind JTAG-Pins (MTDO/MTDI/MTCK) — vor Nutzung als GPIO explizit freigeben
-  gpio_reset_pin(GPIO_NUM_4);
-  gpio_reset_pin(GPIO_NUM_5);
-  gpio_reset_pin(GPIO_NUM_6);
+  // Backlight nach dem Reset der JTAG-Pins einschalten, sonst bleibt das Display dunkel
+  pinMode(TFT_BL, OUTPUT);
+  digitalWrite(TFT_BL, HIGH);
+
   pinMode(BTN_FREEZE, INPUT_PULLUP);
   pinMode(BTN_MODE,   INPUT_PULLUP);
   pinMode(BTN_LOG,    INPUT_PULLUP);
 
   SPI.begin(TFT_SCLK, -1, TFT_MOSI, TFT_CS);
   tft.init(240, 320);
-  tft.setRotation(0);
+  tft.setRotation(2);
+  // setRotation(2) schreibt MADCTL = 0x00; MX zusaetzlich setzen spiegelt das Bild horizontal,
+  // die Ausrichtung von setRotation(2) bleibt dabei erhalten (0x40 = MX|RGB)
+  uint8_t madctl = ST77XX_MADCTL_MX | ST77XX_MADCTL_RGB;
+  tft.sendCommand(ST77XX_MADCTL, &madctl, 1);
   tft.fillScreen(ST77XX_BLACK);
   tft.setTextWrap(false);
 

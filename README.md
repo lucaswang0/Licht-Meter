@@ -5,7 +5,7 @@ Ein tragbarer Spektralsensor mit Live-Datenübertragung und Logging für die Mes
 ## Hardware-Anforderungen
 
 ### Komponenten
-- **MCU**: ESP32-C3 Super Mini (nologo_esp32c3_super_mini)
+- **MCU**: ESP32-S3 DevKitC-1 (Modul N16R8: 16 MB Flash, 8 MB PSRAM)
 - **Sensor**: AS7341-V2 (10-Kanal Spektralsensor, I2C)
 - **Display**: GMT020-02 (ST7789, 240x320px, Portrait)
 - **Tasten**: 3x Momentschalter (Taster)
@@ -19,42 +19,50 @@ Ein tragbarer Spektralsensor mit Live-Datenübertragung und Logging für die Mes
 
 #### SPI (Display)
 - **SCLK**: GPIO21
-- **MOSI**: GPIO20
-- **RST**: GPIO10
-- **DC**: GPIO9
-- **CS**: GPIO8
+- **MOSI**: GPIO47
+- **RST**: GPIO45
+- **DC**: GPIO40
+- **CS**: GPIO41
+- **BL**: GPIO42 (Backlight, im Code fest auf HIGH)
 
 #### Tasten
-- **BTN_FREEZE** (Pause): GPIO4
-- **BTN_MODE** (Modus): GPIO5
-- **BTN_LOG** (Speichern): GPIO6
+- **BTN_FREEZE** (Pause): GPIO39
+- **BTN_MODE** (Modus): GPIO38
+- **BTN_LOG** (Speichern): GPIO48
 
 #### Stromversorgung
 - **GND**: GND
-- **3.3V**: 3V3 (Display Backlight ist fest verdrahtet)
-- **LED_OUT**: GPIO0 (Boot-Strapping-Pin, momentan nicht genutzt)
+- **3.3V**: 3V3
+- **Backlight**: GPIO42, wird in `setup()` nach dem JTAG-Reset der Pins auf HIGH gesetzt
+  (GPIO39-42 sind auf dem S3 die JTAG-Pins MTCK/MTDO/MTDI/MTMS)
+
+#### Display-Orientierung
+- `tft.setRotation(2)` legt die Ausrichtung fest, danach wird MADCTL zusaetzlich mit dem
+  MX-Bit beschrieben (`0x40`), damit das Bild horizontal gespiegelt wird. Fuer eine
+  vertikale Spiegelung stattdessen das MY-Bit setzen (`0x80`).
 
 ## Schaltschema
 
 ```
-ESP32-C3              AS7341-V2
+ESP32-S3              AS7341-V2
 ├─ GPIO3 (SDA) ────── SDA
 ├─ GPIO2 (SCL) ────── SCL
 └─ GND ────────────── GND
 
-ESP32-C3              GMT020-02 (ST7789)
+ESP32-S3              GMT020-02 (ST7789)
 ├─ GPIO21 (SCLK) ──── SCLK
-├─ GPIO20 (MOSI) ──── MOSI
-├─ GPIO10 (RST) ────── RST
-├─ GPIO9 (DC) ─────── DC
-├─ GPIO8 (CS) ──────── CS
-├─ 3.3V ────────────── VCC
+├─ GPIO47 (MOSI) ──── MOSI
+├─ GPIO45 (RST) ───── RST
+├─ GPIO40 (DC) ────── DC
+├─ GPIO41 (CS) ────── CS
+├─ GPIO42 (BL) ────── BL
+├─ 3.3V ───────────── VCC
 └─ GND ────────────── GND
 
-ESP32-C3              Tasten
-├─ GPIO4 ──── Button FREEZE (gegen GND)
-├─ GPIO5 ──── Button MODE (gegen GND)
-├─ GPIO6 ──── Button LOG (gegen GND)
+ESP32-S3              Tasten
+├─ GPIO39 ──── Button FREEZE (gegen GND)
+├─ GPIO38 ──── Button MODE (gegen GND)
+├─ GPIO48 ──── Button LOG (gegen GND)
 └─ GND ────── Button GND (alle Tasten)
 ```
 
@@ -92,18 +100,18 @@ bewusst kurz und englisch, damit sie bei 240 px Breite lesbar bleiben.
 
 ### Tasten und ihre Funktionen
 
-#### BTN_FREEZE (GPIO4) - Pausieren
+#### BTN_FREEZE (GPIO39) - Pausieren
 - **Kurzes Druecken**: Schaltet Pause ein/aus
 - **Effekt**: Status zeigt "PAUSE" (bernstein) und das Display aktualisiert nicht mehr
 - **Bemerkung**: Waehrend Pause ist aktiv, kann nicht zwischen Modi umgeschaltet werden
 - **In allen Modi verfuegbar**: Ja
 
-#### BTN_MODE (GPIO5) - Modus wechseln
+#### BTN_MODE (GPIO38) - Modus wechseln
 - **Kurzes Druecken**: Wechselt zyklisch zwischen Plant Light, Spectrum und Channels
 - **Effekt**: Display zeichnet sofort den naechsten Bildschirm
 - **Bemerkung**: Funktioniert nur wenn Pause NICHT aktiv ist
 
-#### BTN_LOG (GPIO6) - Daten speichern
+#### BTN_LOG (GPIO48) - Daten speichern
 - **Kurzes Druecken**: Speichert aktuelle Messwerte in Flash
 - **Feedback**: Zaehler "LOG n/1000" im Display (Plant-Light- und Channels-View) und Serial-Ausgabe
 - **Kapazitaet**: Bis zu 1000 Datensaetze moglich
@@ -241,7 +249,7 @@ Im Ordner `html/` befindet sich ein interaktives Web-Tool zur Visualisierung der
    - Kompiliere selbst mit PlatformIO (Option 2)
    - ODER: Warte auf erste [Release](../../releases) mit vorkompilierter `firmware.bin`
 3. **Gerät verbinden**:
-   - Verbinde ESP32-C3 via USB-Kabel mit Computer
+   - Verbinde ESP32-S3 via USB-Kabel mit Computer
    - Waehle den seriellen Port (COM...)
 4. **Flashen**:
    - Klicke "Choose file" und waehle `firmware.bin`
@@ -269,7 +277,7 @@ git clone git@github.com:lucaswang0/Licht-Meter.git
 cd Licht-Meter
 
 # Kompilieren und hochladen
-platformio run -t upload -e nologo_esp32c3_super_mini
+platformio run -t upload -e esp32s3_devkitc_1
 ```
 
 ## Binaerdateien erstellen
@@ -277,12 +285,12 @@ platformio run -t upload -e nologo_esp32c3_super_mini
 Um Binaerdateien fuer den Web-Flasher zu erstellen:
 
 ```bash
-platformio run -e nologo_esp32c3_super_mini
+platformio run -e esp32s3_devkitc_1
 ```
 
 Die Binaerdatei befindet sich dann in:
 ```
-.pio/build/nologo_esp32c3_super_mini/firmware.bin
+.pio/build/esp32s3_devkitc_1/firmware.bin
 ```
 
 Diese Datei kann direkt im [ESP32 Webflasher](https://espressif.github.io/esptool-js/) verwendet werden.
@@ -303,5 +311,5 @@ Entwickelt als tragbarer Spektralsensor fuer Lichtzusammensetzungs-Messungen in 
 
 - **PPFD Berechnung**: Rahman et al. (2025), DOI: 10.20944/preprints202504.1750.v1
 - **AS7341 Sensor**: https://www.ams.com/as7341
-- **ESP32-C3**: https://www.espressif.com/
+- **ESP32-S3**: https://www.espressif.com/
 - **Chart.js**: https://www.chartjs.org/
