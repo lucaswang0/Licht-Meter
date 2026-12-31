@@ -14,7 +14,7 @@ Ein tragbarer Spektralsensor mit Live-Datenübertragung und Logging für die Mes
 ### Pin-Belegung
 
 #### I2C (Sensor-Kommunikation)
-- **SDA**: GPIO3
+- **SDA**: GPIO1
 - **SCL**: GPIO2
 
 #### SPI (Display)
@@ -28,7 +28,7 @@ Ein tragbarer Spektralsensor mit Live-Datenübertragung und Logging für die Mes
 #### Tasten
 - **BTN_FREEZE** (Pause): GPIO39
 - **BTN_MODE** (Modus): GPIO38
-- **BTN_LOG** (Speichern): GPIO48
+- **BTN_LOG** (Speichern): GPIO0
 
 #### Stromversorgung
 - **GND**: GND
@@ -45,7 +45,7 @@ Ein tragbarer Spektralsensor mit Live-Datenübertragung und Logging für die Mes
 
 ```
 ESP32-S3              AS7341-V2
-├─ GPIO3 (SDA) ────── SDA
+├─ GPIO1 (SDA) ────── SDA
 ├─ GPIO2 (SCL) ────── SCL
 └─ GND ────────────── GND
 
@@ -62,7 +62,7 @@ ESP32-S3              GMT020-02 (ST7789)
 ESP32-S3              Tasten
 ├─ GPIO39 ──── Button FREEZE (gegen GND)
 ├─ GPIO38 ──── Button MODE (gegen GND)
-├─ GPIO48 ──── Button LOG (gegen GND)
+├─ GPIO0 ───── Button LOG (gegen GND)
 └─ GND ────── Button GND (alle Tasten)
 ```
 
@@ -70,10 +70,11 @@ ESP32-S3              Tasten
 
 ### Display-Modi
 
-Die Oberflaeche folgt dem Layout-Referenzbild `file.webp`: schwarzer Grund, Haarlinien,
+Die Oberflaeche folgt dem Layout-Referenzbild `file.png`: schwarzer Grund, Haarlinien,
 kleine graue Labels ueber grossen weissen Werten, pro Bildschirm eine Akzentfarbe
-(Pflanzenlicht = gruen, Spektrum = blau, Kanaele = bernstein). Alle Beschriftungen sind
-bewusst kurz und englisch, damit sie bei 240 px Breite lesbar bleiben.
+(Pflanzenlicht = gruen, Spektrum = blau, Kanaele/Profidaten = bernstein). Jeder Bildschirm
+ist eine eigenstaendige Karte; alle Beschriftungen sind bewusst kurz und englisch, damit
+sie bei 240 px Breite lesbar bleiben.
 
 #### 1. Plant Light (Standard)
 - **PPFD**: Photosynthetically Active Radiation (0-1000 μmol/m²/s) als Hauptwert
@@ -98,6 +99,15 @@ bewusst kurz und englisch, damit sie bei 240 px Breite lesbar bleiben.
 - **CLEAR / NIR / LOG**: Breitband-Kanal, NIR-Kanal und Anzahl gespeicherter Datensaetze
 - **Fusszeile**: Saettigungsschwelle (SAT LIMIT)
 
+#### 4. Pro Data
+- **PEAK / CENTROID**: Peak-Wellenlaenge und spektraler Schwerpunkt (nm)
+- **BLUE / RED**: Prozentualer Anteil (415-480 nm bzw. 630-680 nm)
+- **R/FR / R:B**: Verhaeltnis 630/680 nm bzw. Rot/Blau
+- **CLEAR / NIR**: Rohwerte des breitbandigen und des NIR-Kanals
+- **SAT LIMIT**: aus ATIME/ASTEP berechnete Saettigungsschwelle
+- **Hinweis**: CCT, Duv, Ra und R1-R14 fehlen bewusst -- dafuer waere ein vollstaendiges
+  SPD mit 5-nm-Aufloesung noetig, das die 8 Breitbandkanaele des AS7341 nicht liefern
+
 ### Tasten und ihre Funktionen
 
 #### BTN_FREEZE (GPIO39) - Pausieren
@@ -107,11 +117,11 @@ bewusst kurz und englisch, damit sie bei 240 px Breite lesbar bleiben.
 - **In allen Modi verfuegbar**: Ja
 
 #### BTN_MODE (GPIO38) - Modus wechseln
-- **Kurzes Druecken**: Wechselt zyklisch zwischen Plant Light, Spectrum und Channels
+- **Kurzes Druecken**: Wechselt zyklisch zwischen Plant Light, Spectrum, Channels und Pro Data
 - **Effekt**: Display zeichnet sofort den naechsten Bildschirm
 - **Bemerkung**: Funktioniert nur wenn Pause NICHT aktiv ist
 
-#### BTN_LOG (GPIO48) - Daten speichern
+#### BTN_LOG (GPIO0) - Daten speichern
 - **Kurzes Druecken**: Speichert aktuelle Messwerte in Flash
 - **Feedback**: Zaehler "LOG n/1000" im Display (Plant-Light- und Channels-View) und Serial-Ausgabe
 - **Kapazitaet**: Bis zu 1000 Datensaetze moglich
