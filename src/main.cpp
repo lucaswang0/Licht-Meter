@@ -54,7 +54,7 @@ const uint16_t COL_RED   = 0xF2AB;  // #F2555A 饱和
 const uint16_t CH_COLOR[8] = {0x8ADC, 0x2B5C, 0x2619, 0x4E4B, 0xBE47, 0xF447, 0xD9A7, 0xB105};
 
 // 标题栏图标全部由直线绘制：不使用图标字体，也不占用 Flash 位图
-enum IconId : uint8_t { ICON_LEAF, ICON_WAVE, ICON_BARS, ICON_TRIANGLE };
+enum IconId : uint8_t { ICON_LEAF, ICON_WAVE, ICON_BARS, ICON_TRIANGLE, ICON_FLICKER };
 
 // 用一块全屏画布 (320x240, 横屏) 替代直接刷屏：153 KB，每个界面都在一处合成后
 // 一次性刷屏。
@@ -161,7 +161,8 @@ unsigned long lastRead = 0;
 bool frozen         = false;
 static bool sensorOk = false;
 enum ScreenId : uint8_t {
-  SCREEN_PLANT = 0, SCREEN_SPECTRUM = 1, SCREEN_CHANNELS = 2, SCREEN_PRO = 3, SCREEN_COUNT = 4
+  SCREEN_PLANT = 0, SCREEN_SPECTRUM = 1, SCREEN_FLICKER = 2, SCREEN_CHANNELS = 3,
+  SCREEN_PRO = 4, SCREEN_COUNT = 5
 };
 uint8_t screenIndex = SCREEN_PLANT;
 
@@ -190,6 +191,25 @@ static uint16_t lastPeakWl   = 0;
 static float    lastCentroid = 0.0f;
 static float    lastRfr      = 0.0f;
 static int      logCount     = 0;
+
+// === 频闪检测 ===
+// 两条路径：① 传感器自动判定 100/120 Hz（50/60 Hz 工频），已验证可用；
+// ② FD 原始采样走 FIFO，由主机自己算频率（手册给出上限约 2 kHz）—— 实验阶段，
+//    当前硬件上 FIFO 读回全为 0 且会长时间阻塞，默认关闭。
+const bool FD_RAW_EXPERIMENT = false;
+
+static uint16_t lastFlickerHz = 0;        // 硬件判定：0 无 / 1 未知 / 100 / 120
+static float    lastFlickerFreq = 0.0f;   // 原始采样过零计数得到的频率 (Hz)
+static float    lastFlickerRate = 0.0f;   // 实测采样率 (kSa/s)
+static uint16_t lastFlickerPP = 0;        // 峰峰值 counts
+static unsigned long lastFlicker = 0;
+const unsigned long FLICKER_INTERVAL_MS = 3000;
+
+const uint8_t  AS_ADDR         = 0x39;   // AS7341 默认 I2C 地址
+const uint8_t  FD_TIME_STEPS   = 180;    // 180 × 2.78 us ≈ 500 us/样本（约 2 kSa/s）
+const uint8_t  FD_GAIN_CODE    = 10;     // FD 增益 512x（最大）
+const int      FD_SAMPLE_COUNT = 512;
+static uint16_t fdSamples[FD_SAMPLE_COUNT];
 
 // === 数据记录函数 ===
 
@@ -418,6 +438,16 @@ void drawHeaderIcon(IconId icon) {
       canvas.drawLine(22, 17, 25, 23, COL_SKY);
       canvas.drawLine(25, 23, 29, 23, COL_SKY);
       break;
+    case ICON_FLICKER:
+      // 方波，表示闪烁
+      canvas.drawLine(9, 24, 9, 14, COL_SKY);
+      canvas.drawLine(9, 14, 15, 14, COL_SKY);
+      canvas.drawLine(15, 14, 15, 24, COL_SKY);
+      canvas.drawLine(15, 24, 21, 24, COL_SKY);
+      canvas.drawLine(21, 24, 21, 14, COL_SKY);
+      canvas.drawLine(21, 14, 27, 14, COL_SKY);
+      canvas.drawLine(27, 14, 27, 24, COL_SKY);
+      break;
     case ICON_BARS:
       // 三根立柱，用于原始的通道明细界面
       canvas.fillRect(11, 18, 3, 7, COL_AMBER);
@@ -548,7 +578,139 @@ void drawScreenSpectrum() {
   drawRightCnText(SCR_W - 12, 226, &CN12, "积分 100ms", COL_DIM);
 }
 
-// 界面 3 -- 通道明细：4x2 网格的原始计数，右侧为相对百分比
+// === 频闪原始采样的底层寄存器访问 ===
+// 库没有暴露 FD 时序/FIFO 的接口，这里直接读写寄存器（地址见数据手册 §10.2）。
+void asWrite(uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(AS_ADDR);
+  Wire.write(reg);
+  Wire.write(val);
+  Wire.endTransmission();
+}
+
+uint8_t asRead(uint8_t reg) {
+  Wire.beginTransmission(AS_ADDR);
+  Wire.write(reg);
+  Wire.endTransmission(false);
+  Wire.requestFrom((int)AS_ADDR, 1);
+  // 读失败返回 0xFF：返回 0 会和真实值 0 混淆，之前排查时被误导过
+  return Wire.available() ? (uint8_t)Wire.read() : 0xFF;
+}
+
+// 把 FD 光电二极管映射到 ADC5，并让 FIFO 只写 FD 原始采样
+// fdenFirst: true 表示先把 FDEN 置 1 再让 PON 起来（库 detectFlickerHz 的顺序）
+void startFlickerStream(uint16_t fdTime, bool fdenFirst) {
+  // FD_TIME/FD_GAIN 必须在 PON=0 时写：手册要求 FDEN=1 且 PON=1 期间不得改动
+  asWrite(0x80, 0x00);
+  if (fdenFirst) asWrite(0x80, 0x40);       // FDEN=1，PON 仍为 0
+  asWrite(0xD8, fdTime & 0xFF);             // FD_TIME[7:0]
+  asWrite(0xDA, (uint8_t)((FD_GAIN_CODE << 3) | ((fdTime >> 8) & 0x07)));
+  // SMUX 传输必须在 PON=1 下进行（库的顺序是 powerEnable → SMUX → enableSMUX）
+  asWrite(0x80, (uint8_t)((fdenFirst ? 0x40 : 0x00) | 0x01));
+  asWrite(0xAF, 0x10);                      // SMUX_CMD = WRITE（写 SMUX RAM）
+  for (uint8_t r = 0x00; r <= 0x13; r++) asWrite(r, 0x00);
+  asWrite(0x13, 0x60);                      // FD -> ADC5
+  asWrite(0x80, (uint8_t)((fdenFirst ? 0x40 : 0x00) | 0x01 | 0x10));  // PON | SMUXEN
+  for (uint8_t g = 0; g < 100 && (asRead(0x80) & 0x10); g++) delay(1);  // 限时等待，避免卡死
+  asWrite(0xD7, 0x80 | 0x21);               // FIFO_WRITE_FD，低 7 位保持默认
+  // 关键：最终 ENABLE 只保留 PON|FDEN（0x41）。库 detectFlickerHz() 也是这么覆写的，
+  // 保持 SP_EN=1 会让 FD 采样被光谱积分周期门控。
+  asWrite(0x80, 0x41);
+}
+
+void stopFlickerStream() {
+  asWrite(0xD7, 0x21);                      // 关掉 FIFO 写 FD
+  asWrite(0x80, 0x03);                      // 清 FDEN，保留 PON | SP_EN
+}
+
+// 抽干 FIFO 直到攒够样本，返回耗时（用来反推真实采样周期，免得依赖理论值）。
+// FDATA 必须一次读 2 字节：每次访问 0xFE/0xFF 都会弹出样本，分两次读会串位。
+// 2 s 兜底：万一 FD/FIFO 配置没生效，不会把主循环卡死。
+static int fdSampleGot = 0;
+
+uint32_t captureFlicker() {
+  uint32_t t0 = micros();
+  fdSampleGot = 0;
+  while (fdSampleGot < FD_SAMPLE_COUNT) {
+    if ((fdSampleGot & 0x07) == 0 && asRead(0xFD) < 2) {
+      if (micros() - t0 > 2000000UL) break;
+      continue;  // FIFO 还没攒够一个样本，先别读，否则读到的是空数据
+    }
+    Wire.beginTransmission(AS_ADDR);
+    Wire.write(0xFE);
+    Wire.endTransmission(false);
+    Wire.requestFrom((int)AS_ADDR, 2);
+    if (Wire.available() >= 2) {
+      uint16_t lo = Wire.read();
+      uint16_t hi = Wire.read();
+      fdSamples[fdSampleGot++] = (uint16_t)(lo | (hi << 8));
+    }
+    if (micros() - t0 > 2000000UL) break;
+  }
+  return micros() - t0;
+}
+
+// 过零计数估频；pp 返回峰峰值，太小说明没光或没有可测闪烁
+float estimateFlickerHz(float sampleUs, uint16_t* pp) {
+  uint32_t sum = 0;
+  uint16_t mn = 0xFFFF, mx = 0;
+  for (int i = 0; i < FD_SAMPLE_COUNT; i++) {
+    sum += fdSamples[i];
+    if (fdSamples[i] < mn) mn = fdSamples[i];
+    if (fdSamples[i] > mx) mx = fdSamples[i];
+  }
+  *pp = (uint16_t)(mx - mn);
+
+  float mean = (float)sum / (float)FD_SAMPLE_COUNT;
+  int crossings = 0;
+  bool above = (float)fdSamples[0] > mean;
+  for (int i = 1; i < FD_SAMPLE_COUNT; i++) {
+    bool now = (float)fdSamples[i] > mean;
+    if (now != above) {
+      crossings++;
+      above = now;
+    }
+  }
+  float seconds = sampleUs * (float)(FD_SAMPLE_COUNT - 1) / 1e6f;
+  return (seconds > 0.0f) ? ((float)crossings * 0.5f / seconds) : 0.0f;
+}
+
+// 界面 3 -- 频闪检测：用传感器内置 FD 模块判定 100/120 Hz 频带（对应 50/60 Hz 工频）。
+// 原始采样路径见 FD_RAW_EXPERIMENT，目前关闭。
+void drawScreenFlicker() {
+  char buf[16];
+  drawScreenHeader(ICON_FLICKER, "频闪检测", frozen);
+
+  drawCnText(12, 40, &CN12, "光照闪烁频率", COL_MUTED);
+  if (lastFlickerHz == 1) {
+    drawCnText(12, 58, &CN16, "频率未知", COL_AMBER);
+  } else if (lastFlickerHz == 0) {
+    drawCnText(12, 58, &CN16, "无闪烁", COL_MINT);
+  } else {
+    snprintf(buf, sizeof(buf), "%u", (unsigned)lastFlickerHz);
+    drawBoldText(12, 52, buf, COL_WHITE, 5);
+    drawCnText(12 + getTextWidth(buf, 5) + 6, 76, &CN12, "Hz", COL_MUTED);
+  }
+
+  drawVDivider(168, 40, 120);
+
+  drawCnText(180, 40, &CN12, "对应工频", COL_MUTED);
+  if (lastFlickerHz == 100)      snprintf(buf, sizeof(buf), "50 Hz");
+  else if (lastFlickerHz == 120) snprintf(buf, sizeof(buf), "60 Hz");
+  else                           snprintf(buf, sizeof(buf), "--");
+  drawBoldText(180, 54, buf, COL_WHITE, 4);
+  drawHairline(126);
+
+  drawCnText(12, 134, &CN12, "检测频带", COL_MUTED);
+  drawRightText(SCR_W - 12, 136, "100/120 Hz", COL_WHITE, 1);
+
+  drawCnText(12, 160, &CN12, "检测方式", COL_MUTED);
+  drawRightCnText(SCR_W - 12, 160, &CN12, "传感器 FD", COL_WHITE);
+
+  drawHairline(184);
+  drawCnText(12, 194, &CN12, "硬件判定 50/60 Hz 工频闪烁，每 3 秒检测一次", COL_DIM);
+}
+
+// 界面 4 -- 通道明细：4x2 网格的原始计数，右侧为相对百分比
 void drawScreenChannels() {
   char buf[16];
   drawScreenHeader(ICON_BARS, "通道明细", frozen);
@@ -593,7 +755,7 @@ void drawScreenChannels() {
   drawRightCnText(SCR_W - 12, 226, &CN12, "原始计数", COL_DIM);
 }
 
-// 界面 4 -- 专业参数：只显示传感器能真实算出的量。
+// 界面 5 -- 专业参数：只显示传感器能真实算出的量。
 // CCT / Duv / Ra / R1-R14 需要 5nm 级完整 SPD，AS7341 的 8 个宽带通道无法提供，
 // 因此这里不做近似、也不放占位值。
 void drawScreenPro() {
@@ -685,6 +847,7 @@ void drawActiveScreen() {
   } else {
     switch (screenIndex) {
       case SCREEN_SPECTRUM: drawScreenSpectrum(); break;
+      case SCREEN_FLICKER:  drawScreenFlicker();  break;
       case SCREEN_CHANNELS: drawScreenChannels(); break;
       case SCREEN_PRO:      drawScreenPro();      break;
       default:              drawScreenPlant();    break;
@@ -737,6 +900,14 @@ void setup() {
   } else {
     Serial.println("AS7341: 已找到 / found");
     sensorOk = true;
+    // 传感器在 MCU 复位时不会断电，可能残留上一次的 FD/SMUX 配置（会读全 0）。
+    // 这里主动清 ENABLE 再恢复 PON，并复位 SMUX 命令寄存器。
+    asWrite(0x80, 0x00);
+    delay(50);
+    asWrite(0xAF, 0x00);  // SMUX_CMD = ROM_RESET
+    asWrite(0x80, 0x01);  // PON
+    delay(50);
+    Serial.printf("RESET: en=0x%02X cfg=0x%02X\n", asRead(0x80), asRead(0x70));
     as7341.setATIME(35);
     as7341.setASTEP(999);
     as7341.setGain(AS7341_GAIN_1X);
@@ -770,6 +941,7 @@ void loop() {
   if (btnMode == LOW && lastBtnMode == HIGH &&
       millis() - lastDebounceMod > 200 && !frozen) {
     screenIndex = (uint8_t)((screenIndex + 1) % SCREEN_COUNT);
+    if (screenIndex == SCREEN_FLICKER) lastFlicker = 0;  // 进入即测一次
     lastDebounceMod = millis();
     drawActiveScreen();
   }
@@ -784,6 +956,33 @@ void loop() {
     lastDebounceLog = millis();
   }
   lastBtnLog = btnLog;
+
+  // 频闪检测：只在对应界面处于前台时执行（库函数内部有 500 ms 延时）。
+  if (sensorOk && !frozen && screenIndex == SCREEN_FLICKER &&
+      millis() - lastFlicker >= FLICKER_INTERVAL_MS) {
+    lastFlicker = millis();
+    if (FD_RAW_EXPERIMENT) {
+      startFlickerStream(FD_TIME_STEPS, false);
+      uint32_t elapsed = captureFlicker();
+      stopFlickerStream();
+
+      float sampleUs = (float)elapsed / (float)FD_SAMPLE_COUNT;
+      if (fdSampleGot < FD_SAMPLE_COUNT) {
+        lastFlickerFreq = 0.0f;
+        lastFlickerRate = 0.0f;
+        lastFlickerPP = 0;
+      } else {
+        lastFlickerRate = 1000.0f / sampleUs;
+        lastFlickerFreq = estimateFlickerHz(sampleUs, &lastFlickerPP);
+      }
+      Serial.printf("FLICKER: %.1f Hz  rate=%.2f kSa/s  pp=%u  n=%d\n",
+                    lastFlickerFreq, lastFlickerRate, lastFlickerPP, fdSampleGot);
+    } else {
+      lastFlickerHz = as7341.detectFlickerHz();
+      Serial.printf("FLICKER: hw=%u\n", lastFlickerHz);
+    }
+    drawActiveScreen();
+  }
 
   if (millis() - lastRead < READ_INTERVAL_MS) return;
   lastRead = millis();

@@ -105,12 +105,25 @@ in 12 px / 16 px und schreibt sie als C-Arrays. Nach Textaenderungen einfach
 - **Farbband**: Farbverlauf der 8 Kanaele von 415 bis 680 nm
 - **Fusszeile**: Kanalanzahl und Wellenbereich, Integrationszeit
 
-#### 3. Kanaele
+#### 3. Flimmererkennung
+- **Flimmerfrequenz**: nutzt den FD-Block des Sensors; Ergebnis: kein Flimmern /
+  Frequenz unbekannt / 100 Hz / 120 Hz
+- **Netzfrequenz**: 100 Hz entspricht 50 Hz Netz, 120 Hz entspricht 60 Hz Netz
+- **Band / Verfahren**: 100/120-Hz-Band, Hardware-FD im Sensor (keine Software-Abtastung)
+- **Hinweis**: FD meldet nur, ob in diesem Band Flimmern auftritt; ein kontinuierliches
+  Spektrum gibt es nicht. Messung alle 3 s (die Bibliotheksfunktion wartet 500 ms,
+  daher nur wenn dieser Bildschirm aktiv ist)
+- **Zu 2 kHz**: Laut Datenblatt koennen FD-Rohsamples per FIFO an den Host gehen, der
+  daraus hoehere Frequenzen berechnet. Der Pfad ist als `FD_RAW_EXPERIMENT` vorhanden,
+  aber standardmaessig aus -- auf dieser Platine liefert das FIFO nur Nullen und
+  blockiert lange, daher werden keine ungeprueften Werte angezeigt
+
+#### 4. Kanaele
 - **F1-F8**: Rohwerte (counts) als 4x2-Raster, jeweils mit Wellenlaenge und Prozentanteil
 - **CLEAR / NIR / LOG**: Breitband-Kanal, NIR-Kanal und Anzahl gespeicherter Datensaetze
 - **Fusszeile**: Saettigungsschwelle und Hinweis auf Rohwerte
 
-#### 4. Profidaten
+#### 5. Profidaten
 - **PEAK / CENTROID / BLAU / ROT**: direkt aus den 8 Kanaelen berechnet
 - **R/FR / R:B**: Verhaeltnis 630/680 nm bzw. Rot/Blau
 - **CLEAR / NIR / SAT LIMIT**: Breitband-Kanal, NIR-Kanal, ADC-Saettigungsschwelle
@@ -132,7 +145,8 @@ BGR-Bit in MADCTL). Nach der Pruefung wieder auf `false` setzen.
 - **In allen Modi verfuegbar**: Ja
 
 #### BTN_MODE (GPIO38) - Modus wechseln
-- **Kurzes Druecken**: Wechselt zyklisch zwischen Plant Light, Spectrum, Channels und Pro Data
+- **Kurzes Druecken**: Wechselt zyklisch zwischen Pflanzenlicht, Spektrum,
+  Flimmererkennung, Kanaelen und Profidaten
 - **Effekt**: Display zeichnet sofort den naechsten Bildschirm
 - **Bemerkung**: Funktioniert nur wenn Pause NICHT aktiv ist
 
