@@ -859,7 +859,7 @@ void drawScreenFlicker() {
 
 // 界面 4 -- 通道明细：4x2 网格的原始计数，右侧为相对百分比
 void drawScreenChannels() {
-  char buf[16];
+  char buf[24];  // "饱和阈值 34920" = 13 字节 UTF-8 + 5 位数字，16 字节会被截断
   drawScreenHeader(ICON_BARS, "通道明细", frozen);
 
 #ifdef LCD_320X170

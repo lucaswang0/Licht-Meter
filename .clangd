@@ -1,0 +1,15 @@
+# clangd 用 compile_commands.json 里 xtensa gcc 的命令行解析本工程，
+# 但有两点和真正的 gcc 不一致，会让 IDE 报出并不存在的错误：
+#   1) clangd 不会定义 xtensa gcc 的内建宏 __XTENSA__。少了它，SDK 里的
+#      xtensa/config/core.h 会走 #else 分支去找不存在的 "../hal.h"，
+#      整条 Arduino 头文件链解析失败，连带报 println / GPIO_NUM_xx 错误。
+#   2) clangd 不知道 xtensa gcc 的 newlib 目录（gcc 用 sys-include），
+#      因此找不到 sys/reent.h。
+# 真正的 pio/gcc 构建不受本文件影响，这里只是补齐 clangd 的宏与系统路径。
+# 下面的 sys-include 是本机 PlatformIO 包的路径；换机器时路径不同也不会报错，
+# 只是退回未解析状态。
+CompileFlags:
+  Add:
+    - -D__XTENSA__
+    - -isystem
+    - C:/Users/lucas/.platformio/packages/toolchain-xtensa-esp32s3/xtensa-esp32s3-elf/sys-include

@@ -352,6 +352,14 @@ cd Licht-Meter
 platformio run -t upload -e esp32s3_devkitc_1
 ```
 
+**IDE-Setup (optional)**:
+Das Repo enthaelt eine `.clangd`-Datei. Sie ergaenzt clangd-basierte Editoren um das
+Toolchain-Makro `__XTENSA__` und den newlib-Pfad (`sys-include`) der xtensa-Toolchain.
+Ohne diese Angaben meldet der Editor falsche Fehler wie `'../hal.h' file not found`
+oder unbekannte `GPIO_NUM_xx`, obwohl `platformio run` fehlerfrei baut. Fuer die
+Include-Pfade im Editor einmalig `platformio run -t compiledb` ausfuehren; die dabei
+erzeugte `compile_commands.json` ist per `.gitignore` ausgeschlossen.
+
 ## Binaerdateien erstellen
 
 Um Binaerdateien fuer den Web-Flasher zu erstellen:
@@ -377,7 +385,7 @@ Kurz zusammengefasst: Du kannst diesen Code frei verwenden, aendern und verteile
 
 Entwickelt als tragbarer Spektralsensor fuer Lichtzusammensetzungs-Messungen in Gewachshaeusern und Kunstlicht-Anwendungen.
 
-**Beitraege sind willkommen!** Siehe [CONTRIBUTING.md](CONTRIBUTING.md) fuer Richtlinien.
+**Beitraege sind willkommen!** Siehe [CONTRIBUTING.md](CONTRIBUTING.md) (auf Englisch) fuer Richtlinien.
 
 ## Referenzen
 

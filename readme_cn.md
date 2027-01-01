@@ -332,6 +332,13 @@ cd Licht-Meter
 platformio run -t upload -e esp32s3_devkitc_1
 ```
 
+**IDE 配置（可选）**：
+仓库内的 `.clangd` 为基于 clangd 的编辑器补上工具链宏 `__XTENSA__` 与 xtensa 工具链的
+newlib 路径（`sys-include`）。缺少这两项时编辑器会误报 `'../hal.h' file not found`、
+`GPIO_NUM_xx` 未声明等问题，而 `platformio run` 实际编译是正常的。若编辑器还需要头文件
+路径，执行一次 `platformio run -t compiledb` 生成 `compile_commands.json`（该文件已在
+`.gitignore` 中）。
+
 ## 生成二进制文件
 
 为 Web 刷写工具生成二进制文件：
@@ -357,7 +364,7 @@ platformio run -e esp32s3_devkitc_1
 
 本项目作为便携式光谱传感器开发，用于温室和人工光照场景下的光组成测量。
 
-**欢迎贡献！** 相关规范请参见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+**欢迎贡献！** 相关规范请参见 [CONTRIBUTING.md](CONTRIBUTING.md)（英文）。
 
 ## 参考资料
 

@@ -1,46 +1,46 @@
-# Contributing (Beitragen)
+# Contributing
 
-Vielen Dank für dein Interesse, zu diesem Projekt beizutragen!
+Thank you for your interest in contributing to this project!
 
-## Wie du beitragen kannst
+## How to contribute
 
-### Bugs melden
-- Oeffne ein [Issue](../../issues)
-- Beschreibe das Problem klar und ausführlich
-- Gebe Informationen zu deinem Setup (Hardware, Firmware-Version) an
-- Fuege relevante Logs oder Screenshots bei
+### Reporting bugs
+- Open an [issue](../../issues)
+- Describe the problem clearly and in detail
+- Include information about your setup (hardware, firmware version)
+- Attach relevant logs or screenshots
 
-### Verbesserungsvorschlaege
-- Diskutiere grössere Aenderungen zuerst in einem [Issue](../../issues)
-- Erklaere deine Idee und warum sie hilfreich waere
+### Improvement suggestions
+- Discuss larger changes in an [issue](../../issues) first
+- Explain your idea and why it would be useful
 
-### Code beitragen
-1. Fork das Repository
-2. Erstelle einen Feature-Branch: `git checkout -b feature/amazing-feature`
-3. Committe deine Aenderungen: `git commit -m 'Add amazing feature'`
-4. Push zum Branch: `git push origin feature/amazing-feature`
-5. Oeffne einen Pull Request
+### Contributing code
+1. Fork the repository
+2. Create a feature branch: `git checkout -b feature/amazing-feature`
+3. Commit your changes: `git commit -m 'Add amazing feature'`
+4. Push to the branch: `git push origin feature/amazing-feature`
+5. Open a pull request
 
-### Code-Style
-- Verwende C++ Standard (Arduino kompatibel)
-- Kommentiere komplexe Logik
-- Teste deine Aenderungen vor dem PR
-- Verwende aussagekraeftige Commit-Messages
+### Code style
+- Use standard C++ (Arduino compatible)
+- Comment complex logic
+- Test your changes before opening a PR
+- Use meaningful commit messages
 
-## Entwicklungs-Setup
+## Development setup
 
 ```bash
-# Clone das Repository
-git clone https://github.com/DEIN_USERNAME/Licht-Meter.git
+# Clone the repository
+git clone git@github.com:lucaswang0/Licht-Meter.git
 cd Licht-Meter
 
-# Installiere PlatformIO
+# Install PlatformIO
 pip install platformio
 
-# Lade das Projekt
+# Build the project
 platformio run
 ```
 
-## Lizenz
+## License
 
-Alle Beitraege werden unter der MIT License veroeffentlicht. Durch das Einreichen eines PR's stimmst du dem zu.
+All contributions are released under the MIT License. By submitting a pull request you agree to this.
