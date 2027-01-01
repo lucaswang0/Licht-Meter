@@ -106,17 +106,27 @@ in 12 px / 16 px und schreibt sie als C-Arrays. Nach Textaenderungen einfach
 - **Fusszeile**: Kanalanzahl und Wellenbereich, Integrationszeit
 
 #### 3. Flimmererkennung
-- **Flimmerfrequenz**: nutzt den FD-Block des Sensors; Ergebnis: kein Flimmern /
-  Frequenz unbekannt / 100 Hz / 120 Hz
-- **Netzfrequenz**: 100 Hz entspricht 50 Hz Netz, 120 Hz entspricht 60 Hz Netz
-- **Band / Verfahren**: 100/120-Hz-Band, Hardware-FD im Sensor (keine Software-Abtastung)
-- **Hinweis**: FD meldet nur, ob in diesem Band Flimmern auftritt; ein kontinuierliches
-  Spektrum gibt es nicht. Messung alle 3 s (die Bibliotheksfunktion wartet 500 ms,
-  daher nur wenn dieser Bildschirm aktiv ist)
-- **Zu 2 kHz**: Laut Datenblatt koennen FD-Rohsamples per FIFO an den Host gehen, der
-  daraus hoehere Frequenzen berechnet. Der Pfad ist als `FD_RAW_EXPERIMENT` vorhanden,
-  aber standardmaessig aus -- auf dieser Platine liefert das FIFO nur Nullen und
-  blockiert lange, daher werden keine ungeprueften Werte angezeigt
+- **Flimmerfrequenz**: Rohsamples des FD-Blocks werden per FIFO (128 Samples pro Fenster,
+  ca. 2.5 kSa/s) geholt und im Host per Schmitt-Trigger-Nulldurchgang gezaehlt. Anzeige mit
+  einer Nachkommastelle; bei zu kleinem Spitze-Spitze-Wert oder inkonsistenten Perioden
+  erscheint "kein Flimmern"
+- **Netzfrequenz**: 100±3 Hz entspricht 50 Hz Netz, 120±3 Hz entspricht 60 Hz Netz
+- **Band / Verfahren**: 50-1250 Hz, FD-Rohdaten, Messung alle 3 s
+- **Auto-Bereich**: Der ADC-Vollausschlag entspricht etwa FD_TIME (counts); zu hohe
+  Verstaerkung clippt die Wellenform. Daher automatische Umschaltung zwischen 0.5x und 512x
+  (nahe Vollausschlag -> kleiner, zu dunkel -> groesser)
+- **Rauschunterdrueckung**: Schmitt-Trigger (mean±pp/4) plus Periodenkonsistenz -- weichen die
+  Abstaende aufeinanderfolgender steigender Flanken um mehr als 30 % vom Mittel ab, gilt das
+  Signal als Rauschen. Gleichlicht (Taschenlampe, Sonne) zeigt damit stabil "kein Flimmern"
+  statt einer Scheinfrequenz
+- **Schutz vor Ueberlicht**: Starkes Licht laesst den FD-Analogteil verriegeln (Messwert
+  haengt auf einem angehobenen Konstantwert oder das Fenster ist komplett 0). Nach drei
+  auffaelligen Fenstern folgt ein Tiefen-Reset: PON=0 mit 200 ms Entladung, FIFO_CLR,
+  Saturationsflags loeschen, ROM_RESET, Integrationszeit/Verstaerkung neu setzen -- ohne
+  Neustart des Geraets
+- **Spektrum-Lesen blockiert nicht mehr**: `readAllChannels()` der Bibliothek wartet intern
+  unbegrenzt (`delayForData(0)`). Stattdessen wird die nicht-blockierende API mit 400-ms-Timeout
+  genutzt; bei Timeout werden ENABLE/STATUS2/STATUS6 ausgegeben und der Sensor zurueckgesetzt
 
 #### 4. Kanaele
 - **F1-F8**: Rohwerte (counts) als 4x2-Raster, jeweils mit Wellenlaenge und Prozentanteil

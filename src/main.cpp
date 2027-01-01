@@ -1,4 +1,4 @@
-#include <Arduino.h>
+﻿#include <Arduino.h>
 #include "driver/gpio.h"
 #include <Wire.h>
 #include "Adafruit_AS7341.h"
@@ -193,23 +193,25 @@ static float    lastRfr      = 0.0f;
 static int      logCount     = 0;
 
 // === 频闪检测 ===
-// 两条路径：① 传感器自动判定 100/120 Hz（50/60 Hz 工频），已验证可用；
-// ② FD 原始采样走 FIFO，由主机自己算频率（手册给出上限约 2 kHz）—— 实验阶段，
-//    当前硬件上 FIFO 读回全为 0 且会长时间阻塞，默认关闭。
-const bool FD_RAW_EXPERIMENT = false;
-
-static uint16_t lastFlickerHz = 0;        // 硬件判定：0 无 / 1 未知 / 100 / 120
+// FD 原始采样走 FIFO，由主机自己算频率（手册给出上限约 2 kHz）。
+// 注意 FD 的 ADC 满量程约等于 FD_TIME（counts），增益过高（512x）会直接削顶，
+// 波形被压成方波，pp 反而失真，所以这条路径必须带自动量程。
 static float    lastFlickerFreq = 0.0f;   // 原始采样过零计数得到的频率 (Hz)
 static float    lastFlickerRate = 0.0f;   // 实测采样率 (kSa/s)
 static uint16_t lastFlickerPP = 0;        // 峰峰值 counts
+static bool     lastFlickerValid = false; // pp 太小、算不出频率时为 false
 static unsigned long lastFlicker = 0;
 const unsigned long FLICKER_INTERVAL_MS = 3000;
 
 const uint8_t  AS_ADDR         = 0x39;   // AS7341 默认 I2C 地址
-const uint8_t  FD_TIME_STEPS   = 180;    // 180 × 2.78 us ≈ 500 us/样本（约 2 kSa/s）
-const uint8_t  FD_GAIN_CODE    = 10;     // FD 增益 512x（最大）
-const int      FD_SAMPLE_COUNT = 512;
+const uint16_t FD_TIME_STEPS   = 144;    // 144 × 2.78 us ≈ 400 us/样本（约 2.5 kSa/s，奈奎斯特 1.25 kHz）
+const int      FD_SAMPLE_COUNT = 128;    // FIFO 深度就是 128 个两字节样本
+const uint16_t FD_MIN_PP       = 12;     // 峰峰值低于此值认为没有可测闪烁
+const uint8_t  FD_GAIN_MAX_CODE = 10;    // 增益档位上限：512x
+static uint8_t fdGainCode      = 6;      // 起始 32x，之后按削顶/过暗自动换挡
 static uint16_t fdSamples[FD_SAMPLE_COUNT];
+static uint16_t asNacks = 0;             // I2C 读写失败次数，用来确认 FD 模式是否在 NACK
+static uint16_t fMin = 0, fMax = 0;      // 诊断用：一窗内的最小 / 最大值
 
 // === 数据记录函数 ===
 
@@ -590,67 +592,119 @@ void asWrite(uint8_t reg, uint8_t val) {
 uint8_t asRead(uint8_t reg) {
   Wire.beginTransmission(AS_ADDR);
   Wire.write(reg);
-  Wire.endTransmission(false);
+  if (Wire.endTransmission(false) != 0) asNacks++;
   Wire.requestFrom((int)AS_ADDR, 1);
-  // 读失败返回 0xFF：返回 0 会和真实值 0 混淆，之前排查时被误导过
-  return Wire.available() ? (uint8_t)Wire.read() : 0xFF;
+  if (!Wire.available()) {
+    asNacks++;
+    return 0xFF;  // 读失败返回 0xFF：返回 0 会和真实值 0 混淆
+  }
+  return (uint8_t)Wire.read();
 }
 
 // 把 FD 光电二极管映射到 ADC5，并让 FIFO 只写 FD 原始采样
-// fdenFirst: true 表示先把 FDEN 置 1 再让 PON 起来（库 detectFlickerHz 的顺序）
-void startFlickerStream(uint16_t fdTime, bool fdenFirst) {
+// gainCode: 0=0.5x，每加 1 翻一倍，10=512x（ADC5 的满量程约等于 fdTime）
+void startFlickerStream(uint16_t fdTime, uint8_t gainCode) {
   // FD_TIME/FD_GAIN 必须在 PON=0 时写：手册要求 FDEN=1 且 PON=1 期间不得改动
   asWrite(0x80, 0x00);
-  if (fdenFirst) asWrite(0x80, 0x40);       // FDEN=1，PON 仍为 0
   asWrite(0xD8, fdTime & 0xFF);             // FD_TIME[7:0]
-  asWrite(0xDA, (uint8_t)((FD_GAIN_CODE << 3) | ((fdTime >> 8) & 0x07)));
+  asWrite(0xDA, (uint8_t)((gainCode << 3) | ((fdTime >> 8) & 0x07)));
   // SMUX 传输必须在 PON=1 下进行（库的顺序是 powerEnable → SMUX → enableSMUX）
-  asWrite(0x80, (uint8_t)((fdenFirst ? 0x40 : 0x00) | 0x01));
+  asWrite(0x80, 0x01);
   asWrite(0xAF, 0x10);                      // SMUX_CMD = WRITE（写 SMUX RAM）
   for (uint8_t r = 0x00; r <= 0x13; r++) asWrite(r, 0x00);
   asWrite(0x13, 0x60);                      // FD -> ADC5
-  asWrite(0x80, (uint8_t)((fdenFirst ? 0x40 : 0x00) | 0x01 | 0x10));  // PON | SMUXEN
+  asWrite(0x80, 0x11);                      // PON | SMUXEN
   for (uint8_t g = 0; g < 100 && (asRead(0x80) & 0x10); g++) delay(1);  // 限时等待，避免卡死
+  asWrite(0xFA, 0x02);                      // FIFO_CLR：清掉上一轮的残留与 FIFO_OV
   asWrite(0xD7, 0x80 | 0x21);               // FIFO_WRITE_FD，低 7 位保持默认
   // 关键：最终 ENABLE 只保留 PON|FDEN（0x41）。库 detectFlickerHz() 也是这么覆写的，
   // 保持 SP_EN=1 会让 FD 采样被光谱积分周期门控。
   asWrite(0x80, 0x41);
 }
 
+// 退出 FD 模式后把传感器放回干净状态：只留 PON，SP_EN/SMUXEN/FDEN 全部清零。
+// 之前这里保留 SP_EN=1 交回去，等于让光谱引擎带着"只有 ADC5 接了 FD"的 SMUX 空转，
+// 之后再让库去改 SMUX 时容易卡在 SMUXEN/AVALID 上。
 void stopFlickerStream() {
   asWrite(0xD7, 0x21);                      // 关掉 FIFO 写 FD
-  asWrite(0x80, 0x03);                      // 清 FDEN，保留 PON | SP_EN
+  asWrite(0xFA, 0x02);                      // FIFO_CLR，清掉待读样本
+  asWrite(0x80, 0x00);                      // 全关
+  delay(2);
+  asWrite(0x80, 0x01);                      // 只留 PON
 }
 
-// 抽干 FIFO 直到攒够样本，返回耗时（用来反推真实采样周期，免得依赖理论值）。
-// FDATA 必须一次读 2 字节：每次访问 0xFE/0xFF 都会弹出样本，分两次读会串位。
-// 2 s 兜底：万一 FD/FIFO 配置没生效，不会把主循环卡死。
-static int fdSampleGot = 0;
+// 把传感器彻底拉回默认状态。强光直接照进来会把 FD 的模拟前端打到过曝饱和并锁死，
+// 这时零散写寄存器（甚至只翻一次 PON）都救不回来——现象就是"必须重新上电"。
+// 所以 PON=0 之后必须留足够时间让模拟前端放电，再清饱和标志、ROM_RESET 重来。
+void resetAs7341() {
+  asWrite(0x80, 0x00);                      // 全关：PON/FDEN/SP_EN/SMUXEN
+  asWrite(0xD7, 0x21);                      // 关掉 FIFO 写 FD
+  delay(200);                               // 关键：模拟前端放电时间要足够长，才等价于"重新上电"
+  asWrite(0xFA, 0x02);                      // FIFO_CLR
+  asWrite(0xA3, 0xFF);                      // STATUS2：写 1 清饱和/有效标志（只读位无副作用）
+  asWrite(0x80, 0x01);                      // 只开 PON
+  asWrite(0xAF, 0x00);                      // SMUX_CMD = ROM_RESET
+  asWrite(0x80, 0x11);                      // PON | SMUXEN，执行 ROM 复位
+  for (uint8_t g = 0; g < 100 && (asRead(0x80) & 0x10); g++) delay(1);
+  as7341.setATIME(35);                      // 与 setup() 的积分/增益保持一致
+  as7341.setASTEP(999);
+  as7341.setGain(AS7341_GAIN_1X);
+  fdGainCode = 4;                           // 复位后从 8x 重新自适应，别一上来就削顶
+}
 
-uint32_t captureFlicker() {
-  uint32_t t0 = micros();
-  fdSampleGot = 0;
-  while (fdSampleGot < FD_SAMPLE_COUNT) {
-    if ((fdSampleGot & 0x07) == 0 && asRead(0xFD) < 2) {
-      if (micros() - t0 > 2000000UL) break;
-      continue;  // FIFO 还没攒够一个样本，先别读，否则读到的是空数据
+// 采集一窗样本。FIFO 只有 128 格，不能等填满再读：读 128 个样本要 ~23 ms I²C 时间，
+// 这期间新样本会把 FIFO 顶到溢出，溢出标志在读取过程中被清掉后新样本又往空槽里写，
+// 窗口尾部就混进了一段有跳变的数据（过零计数会算出乱频）。
+// 所以先安静等到 3/4 窗，再用"有多少读多少"的方式补齐，全程留 1/4 的余量给新样本。
+const int FD_PREFILL = (FD_SAMPLE_COUNT * 3) / 4;
+const uint32_t FD_CAPTURE_TIMEOUT_US = 300000UL;  // 正常一窗约 51 ms，只用来兜底，绝不允许无限等
+
+bool readFlickerWindow(float* sampleUs) {
+  const uint32_t t0 = micros();
+  // 先等第一个样本出现再开始计时：首个样本本身要等一个积分周期才写进 FIFO，
+  // 从 ENABLE 开始计时会把周期算长，频率系统性偏低约 1%。
+  while (asRead(0xFD) == 0) {
+    if (micros() - t0 > FD_CAPTURE_TIMEOUT_US) return false;
+  }
+  const uint32_t tFirst = micros();
+  while (asRead(0xFD) < FD_PREFILL) {
+    if (micros() - t0 > FD_CAPTURE_TIMEOUT_US) return false;
+  }
+  // 用这 3/4 窗的填充耗时反推真实采样周期：FD 的实际速率和 FD_TIME 的理论值有偏差，
+  // 频率必须用实测周期算，否则整体偏差。
+  *sampleUs = (float)(micros() - tFirst) / (float)(FD_PREFILL - 1);
+
+  // 块读：寄存器地址由器件自己从 0xFF 回卷到 0xFE，中途不能插别的寄存器访问，
+  // 否则样本会错位。每次最多 32 个样本（64 字节），ESP32 的 Wire 缓冲只有 128 字节。
+  int got = 0;
+  while (got < FD_SAMPLE_COUNT) {
+    uint8_t lvl = asRead(0xFD);
+    if (lvl == 0) {
+      if (micros() - t0 > FD_CAPTURE_TIMEOUT_US) return false;
+      continue;
     }
+    int chunk = FD_SAMPLE_COUNT - got;
+    if (chunk > (int)lvl) chunk = (int)lvl;
+    if (chunk > 32) chunk = 32;
     Wire.beginTransmission(AS_ADDR);
     Wire.write(0xFE);
-    Wire.endTransmission(false);
-    Wire.requestFrom((int)AS_ADDR, 2);
-    if (Wire.available() >= 2) {
+    if (Wire.endTransmission(false) != 0 ||
+        (int)Wire.requestFrom((int)AS_ADDR, chunk * 2) != chunk * 2) {
+      asNacks++;
+      return false;
+    }
+    for (int i = 0; i < chunk; i++) {
       uint16_t lo = Wire.read();
       uint16_t hi = Wire.read();
-      fdSamples[fdSampleGot++] = (uint16_t)(lo | (hi << 8));
+      fdSamples[got++] = (uint16_t)(lo | (hi << 8));
     }
-    if (micros() - t0 > 2000000UL) break;
   }
-  return micros() - t0;
+  return true;
 }
 
-// 过零计数估频；pp 返回峰峰值，太小说明没光或没有可测闪烁
-float estimateFlickerHz(float sampleUs, uint16_t* pp) {
+// 施密特触发过零计数：只有真正穿过 mean±pp/4 才算一次翻转，避免把噪声当成周期。
+// valid=false 表示峰峰值太小（没光 / 没有可测闪烁），此时给出的频率没有物理意义。
+float estimateFlickerHz(float sampleUs, uint16_t* pp, bool* valid) {
   uint32_t sum = 0;
   uint16_t mn = 0xFFFF, mx = 0;
   for (int i = 0; i < FD_SAMPLE_COUNT; i++) {
@@ -659,55 +713,86 @@ float estimateFlickerHz(float sampleUs, uint16_t* pp) {
     if (fdSamples[i] > mx) mx = fdSamples[i];
   }
   *pp = (uint16_t)(mx - mn);
+  fMin = mn;
+  fMax = mx;
 
-  float mean = (float)sum / (float)FD_SAMPLE_COUNT;
-  int crossings = 0;
-  bool above = (float)fdSamples[0] > mean;
-  for (int i = 1; i < FD_SAMPLE_COUNT; i++) {
-    bool now = (float)fdSamples[i] > mean;
-    if (now != above) {
-      crossings++;
-      above = now;
+  const uint16_t span = *pp;
+  *valid = false;
+  if (span < FD_MIN_PP) return 0.0f;
+
+  const float mean = (float)sum / (float)FD_SAMPLE_COUNT;
+  const float hi = mean + (float)span * 0.25f;
+  const float lo = mean - (float)span * 0.25f;
+
+  int rises = 0, firstIdx = -1, lastIdx = -1;
+  bool inHigh = false;
+  int prevIdx = -1, minGap = 0, maxGap = 0;
+  for (int i = 0; i < FD_SAMPLE_COUNT; i++) {
+    float v = (float)fdSamples[i];
+    if (!inHigh && v > hi) {
+      inHigh = true;
+      rises++;
+      if (firstIdx < 0) firstIdx = i;
+      if (prevIdx >= 0) {          // 记录相邻上升沿的间隔，用来看信号到底有没有周期性
+        int gap = i - prevIdx;
+        if (minGap == 0 || gap < minGap) minGap = gap;
+        if (gap > maxGap) maxGap = gap;
+      }
+      prevIdx = i;
+      lastIdx = i;
+    } else if (inHigh && v < lo) {
+      inHigh = false;
     }
   }
-  float seconds = sampleUs * (float)(FD_SAMPLE_COUNT - 1) / 1e6f;
-  return (seconds > 0.0f) ? ((float)crossings * 0.5f / seconds) : 0.0f;
+  if (rises < 3 || lastIdx <= firstIdx) return 0.0f;
+
+  // 周期一致性检验：真实闪烁各周期几乎等长，而直流光（手电筒、太阳光）下数的其实是噪声，
+  // 过零间隔参差不齐。间隔差超过均值 30% 且超过 1.5 个样本就判为噪声。
+  // 1.5 个样本的余量是给量化留的：高频时一个周期只有 2~3 个样本，间隔天然会在整数间跳。
+  const float meanGap = (float)(lastIdx - firstIdx) / (float)(rises - 1);
+  const float gapSpread = (float)(maxGap - minGap);
+  if (gapSpread > 1.5f && gapSpread > 0.3f * meanGap) return 0.0f;
+
+  const float seconds = (float)(lastIdx - firstIdx) * sampleUs / 1e6f;
+  *valid = true;
+  return (seconds > 0.0f) ? ((float)(rises - 1) / seconds) : 0.0f;
 }
 
-// 界面 3 -- 频闪检测：用传感器内置 FD 模块判定 100/120 Hz 频带（对应 50/60 Hz 工频）。
-// 原始采样路径见 FD_RAW_EXPERIMENT，目前关闭。
+// 界面 3 -- 频闪检测：FD 原始采样 + 过零计数，直接给出环境光的闪烁频率。
 void drawScreenFlicker() {
   char buf[16];
   drawScreenHeader(ICON_FLICKER, "频闪检测", frozen);
 
   drawCnText(12, 40, &CN12, "光照闪烁频率", COL_MUTED);
-  if (lastFlickerHz == 1) {
-    drawCnText(12, 58, &CN16, "频率未知", COL_AMBER);
-  } else if (lastFlickerHz == 0) {
+  if (!lastFlickerValid) {
     drawCnText(12, 58, &CN16, "无闪烁", COL_MINT);
   } else {
-    snprintf(buf, sizeof(buf), "%u", (unsigned)lastFlickerHz);
-    drawBoldText(12, 52, buf, COL_WHITE, 5);
-    drawCnText(12 + getTextWidth(buf, 5) + 6, 76, &CN12, "Hz", COL_MUTED);
+    // 三位数（100 Hz 以上）用 4 号字，否则会顶到中间那条分隔线
+    const int sc = (lastFlickerFreq >= 100.0f) ? 4 : 5;
+    snprintf(buf, sizeof(buf), "%.1f", lastFlickerFreq);
+    drawBoldText(12, (sc == 5) ? 52 : 56, buf, COL_WHITE, sc);
+    drawCnText(12 + getTextWidth(buf, sc) + 6, 76, &CN12, "Hz", COL_MUTED);
   }
 
   drawVDivider(168, 40, 120);
 
+  // 50 Hz 工频对应 100 Hz 闪烁，60 Hz 对应 120 Hz，留 ±3 Hz 余量
+  // （2.5 kSa/s、128 样本窗口约 51 ms，跨度计算法本身的误差在 1% 以内）
   drawCnText(180, 40, &CN12, "对应工频", COL_MUTED);
-  if (lastFlickerHz == 100)      snprintf(buf, sizeof(buf), "50 Hz");
-  else if (lastFlickerHz == 120) snprintf(buf, sizeof(buf), "60 Hz");
-  else                           snprintf(buf, sizeof(buf), "--");
+  if (lastFlickerValid && fabsf(lastFlickerFreq - 100.0f) <= 3.0f)      snprintf(buf, sizeof(buf), "50 Hz");
+  else if (lastFlickerValid && fabsf(lastFlickerFreq - 120.0f) <= 3.0f) snprintf(buf, sizeof(buf), "60 Hz");
+  else                                                                 snprintf(buf, sizeof(buf), "--");
   drawBoldText(180, 54, buf, COL_WHITE, 4);
   drawHairline(126);
 
   drawCnText(12, 134, &CN12, "检测频带", COL_MUTED);
-  drawRightText(SCR_W - 12, 136, "100/120 Hz", COL_WHITE, 1);
+  drawRightText(SCR_W - 12, 136, "50-1250 Hz", COL_WHITE, 1);
 
   drawCnText(12, 160, &CN12, "检测方式", COL_MUTED);
-  drawRightCnText(SCR_W - 12, 160, &CN12, "传感器 FD", COL_WHITE);
+  drawRightCnText(SCR_W - 12, 160, &CN12, "FD 原始数据", COL_WHITE);
 
   drawHairline(184);
-  drawCnText(12, 194, &CN12, "硬件判定 50/60 Hz 工频闪烁，每 3 秒检测一次", COL_DIM);
+  drawCnText(12, 194, &CN12, "FD 原始数据每 3 秒检测一次", COL_DIM);
 }
 
 // 界面 4 -- 通道明细：4x2 网格的原始计数，右侧为相对百分比
@@ -957,29 +1042,56 @@ void loop() {
   }
   lastBtnLog = btnLog;
 
-  // 频闪检测：只在对应界面处于前台时执行（库函数内部有 500 ms 延时）。
+  // 频闪检测：只在对应界面处于前台时执行（一次窗口约 130 ms，最坏 3 次）
   if (sensorOk && !frozen && screenIndex == SCREEN_FLICKER &&
       millis() - lastFlicker >= FLICKER_INTERVAL_MS) {
     lastFlicker = millis();
-    if (FD_RAW_EXPERIMENT) {
-      startFlickerStream(FD_TIME_STEPS, false);
-      uint32_t elapsed = captureFlicker();
+    asNacks = 0;
+    bool got = false;
+    float sampleUs = 0.0f;
+    uint8_t fdStatus = 0;
+    // 自动量程：FD 满量程约等于 FD_TIME，削顶就降增益、过暗就升增益，最多试 3 次。
+    // 一次窗口约 130 ms，三次也远小于 3 s 的检测周期。
+    for (int attempt = 0; attempt < 3; attempt++) {
+      startFlickerStream(FD_TIME_STEPS, fdGainCode);
+      got = readFlickerWindow(&sampleUs);
+      fdStatus = asRead(0xDB);       // bit4 = FD_SATURATION_DETECTED
       stopFlickerStream();
+      if (!got) break;
+      uint16_t mx = 0;
+      for (int i = 0; i < FD_SAMPLE_COUNT; i++) if (fdSamples[i] > mx) mx = fdSamples[i];
+      if (mx + 2 >= FD_TIME_STEPS && fdGainCode >= 2) { fdGainCode -= 2; continue; }
+      if (mx * 8 < FD_TIME_STEPS && fdGainCode + 2 <= FD_GAIN_MAX_CODE) { fdGainCode += 2; continue; }
+      break;
+    }
 
-      float sampleUs = (float)elapsed / (float)FD_SAMPLE_COUNT;
-      if (fdSampleGot < FD_SAMPLE_COUNT) {
-        lastFlickerFreq = 0.0f;
-        lastFlickerRate = 0.0f;
-        lastFlickerPP = 0;
-      } else {
-        lastFlickerRate = 1000.0f / sampleUs;
-        lastFlickerFreq = estimateFlickerHz(sampleUs, &lastFlickerPP);
-      }
-      Serial.printf("FLICKER: %.1f Hz  rate=%.2f kSa/s  pp=%u  n=%d\n",
-                    lastFlickerFreq, lastFlickerRate, lastFlickerPP, fdSampleGot);
+    lastFlickerValid = false;
+    if (!got) {
+      lastFlickerFreq = 0.0f;
+      lastFlickerRate = 0.0f;
+      lastFlickerPP = 0;
+      resetAs7341();       // FIFO 一窗都攒不出来，多半是传感器卡住了
     } else {
-      lastFlickerHz = as7341.detectFlickerHz();
-      Serial.printf("FLICKER: hw=%u\n", lastFlickerHz);
+      lastFlickerRate = 1000.0f / sampleUs;
+      lastFlickerFreq = estimateFlickerHz(sampleUs, &lastFlickerPP, &lastFlickerValid);
+    }
+    float gainX = 0.5f * (float)(1 << fdGainCode);
+    Serial.printf("FLICKER: %.1f Hz  valid=%u  gain=%.1fx  rate=%.2f kSa/s  pp=%u  min=%u max=%u  sat=%u  nack=%u\n",
+                  lastFlickerFreq, (unsigned)lastFlickerValid, gainX, lastFlickerRate,
+                  lastFlickerPP, fMin, fMax, (unsigned)((fdStatus >> 4) & 0x01), asNacks);
+
+    // 锁死特征（强光过曝后）：直流被顶高（min 超过满量程 1/5）却几乎没有交流，
+    // 或整窗全 0。正常的暗场 / 直流光（min 贴近 0）不会命中，所以不必频繁复位；
+    // 再叠加 3 窗阈值，进一步避免直流光源下反复打断测量。
+    static uint8_t fdDeadWindows = 0;
+    bool fdDead = got && !lastFlickerValid &&
+                  (fMax == 0 || (fMin > FD_TIME_STEPS / 5 && lastFlickerPP <= 10));
+    if (!fdDead) {
+      fdDeadWindows = 0;
+    } else if (++fdDeadWindows >= 3) {
+      fdDeadWindows = 0;
+      Serial.println("AS7341: FD 读数卡死，执行深复位");
+      resetAs7341();
     }
     drawActiveScreen();
   }
@@ -989,9 +1101,20 @@ void loop() {
 
   if (!sensorOk) return;
 
-  if (!as7341.readAllChannels()) {
-    Serial.println("AS7341: 读取失败 / read error!");
-    return;
+  // 库的 readAllChannels() 内部是 delayForData(0)——注释写着 "Wait forever"，
+  // 量测一旦不 ready 就永久阻塞（现象：串口停死、必须按复位）。这里走库的非阻塞接口
+  // 并自己限时；超时先打印关键寄存器，再做一次完整重初始化把传感器拉回来。
+  as7341.startReading();
+  uint32_t specStart = millis();
+  while (!as7341.checkReadingProgress()) {
+    if (millis() - specStart > 400) {
+      // en: ENABLE(0x80)  s2: STATUS2(0xA3) 的 AVALID 位  s6: STATUS6(0xA7) 的 SP_TRIG/INT_BUSY
+      Serial.printf("AS7341: 光谱量测超时 / spectral timeout  en=0x%02X s2=0x%02X s6=0x%02X nack=%u\n",
+                    asRead(0x80), asRead(0xA3), asRead(0xA7), asNacks);
+      resetAs7341();
+      return;
+    }
+    delay(1);
   }
 
   uint16_t ch[8];
