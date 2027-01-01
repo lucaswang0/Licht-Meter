@@ -7,7 +7,8 @@ Ein tragbarer Spektralsensor mit Live-Datenübertragung und Logging für die Mes
 ### Komponenten
 - **MCU**: ESP32-S3 DevKitC-1 (Modul N16R8: 16 MB Flash, 8 MB PSRAM)
 - **Sensor**: AS7341-V2 (10-Kanal Spektralsensor, I2C)
-- **Display**: GMT020-02 (ST7789, 320x240 px, Querformat)
+- **Display**: GMT020-02 (ST7789, 320x240 px, Querformat); ein 1.9"-Panel mit
+  320x170 wird ebenfalls unterstuetzt, siehe "Panel-Aufloesung umschalten"
 - **Tasten**: 3x Momentschalter (Taster)
 - **Verbindung**: Micro-USB für Stromversorgung und Datenübertragung
 
@@ -48,6 +49,25 @@ Ein tragbarer Spektralsensor mit Live-Datenübertragung und Logging für die Mes
 - Die ST7789-Init-Tabelle von Adafruit sendet INVON, dadurch erscheint dieses Panel
   weiss auf schwarz-negativ; `setup()` schickt deshalb `tft.invertDisplay(false)`.
 
+#### Panel-Aufloesung umschalten
+Derselbe Code unterstuetzt 320x240 und 320x170; gewaehlt wird das ueber das Build-Flag
+`-DLCD_320X170`. In `platformio.ini` liegen dafuer zwei Environments, die sich die
+Board-Parameter teilen:
+
+```bash
+platformio run -e esp32s3_devkitc_1          # 320x240 (Standard, gilt fuer pio run)
+platformio run -e esp32s3_devkitc_1_lcd170   # 320x170
+```
+
+- `PANEL_W` in `src/main.cpp` bestimmt Canvas-Hoehe und die Hochkant-Parameter von
+  `tft.init()`; bei 320x170 berechnet die Adafruit-Library `colstart = 35` selbst.
+- Fuer beide Aufloesungen gibt es ein eigenes vertikales Raster: bei 320x170 ruecken
+  alle Bloecke nach oben, saemtliche Messwerte bleiben erhalten, nur Fusszeilen
+  entfallen (Titel des PPFD-Balkens, Fusszeilen von Spektrum/Kanaelen, Farbtemperatur-
+  Hinweis).
+- Nach dem Tausch auf ein 320x170-Panel ggf. `LANDSCAPE_ROT` / MADCTL wie oben
+  beschrieben nachziehen.
+
 ## Schaltschema
 
 ```
@@ -80,7 +100,8 @@ ESP32-S3              Tasten
 Die Oberflaeche folgt dem Layout-Referenzbild `file.png`: schwarzer Grund, Haarlinien,
 kleine graue Labels ueber grossen weissen Werten, pro Bildschirm eine Akzentfarbe
 (Pflanzenlicht = gruen, Spektrum = blau, Kanaele/Profidaten = bernstein). Alle vier
-Bildschirme sind Karten-Layouts im Querformat 320x240. Die Labels sind chinesisch
+Bildschirme sind Karten-Layouts im Querformat (320x240 bzw. 320x170, je Aufloesung
+ein eigenes vertikales Raster -- siehe "Panel-Aufloesung umschalten"). Die Labels sind chinesisch
 (aus dem Punktmatrix-Subset `include/cn_font.h`, ca. 8 KB), die Zahlen zeichnet weiterhin
 die eingebaute ASCII-Schrift.
 
@@ -325,7 +346,7 @@ Im Ordner `html/` befindet sich ein interaktives Web-Tool zur Visualisierung der
 git clone git@github.com:lucaswang0/Licht-Meter.git
 cd Licht-Meter
 
-# Kompilieren und hochladen
+# Kompilieren und hochladen (320x240-Panel)
 platformio run -t upload -e esp32s3_devkitc_1
 ```
 

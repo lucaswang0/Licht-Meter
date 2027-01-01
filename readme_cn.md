@@ -7,7 +7,8 @@
 ### 组件
 - **MCU**：ESP32-S3 DevKitC-1（模块 N16R8：16 MB Flash，8 MB PSRAM）
 - **传感器**：AS7341-V2（10 通道光谱传感器，I2C）
-- **显示屏**：GMT020-02（ST7789，320x240px 横屏）
+- **显示屏**：GMT020-02（ST7789，320x240px 横屏）；也支持 1.9" 320x170 面板，
+  见下方「面板分辨率切换」
 - **按键**：3x 瞬时开关（按钮）
 - **连接**：Micro-USB，用于供电和数据传输
 
@@ -45,6 +46,21 @@
 - Adafruit 的 ST7789 初始化表默认会发 INVON，该面板因此呈现白底黑字，
   `setup()` 里补了一条 `tft.invertDisplay(false)` 还原成黑底白字。
 
+#### 面板分辨率切换
+同一份代码支持 320x240 与 320x170 两种面板，由编译开关 `-DLCD_320X170` 选择，
+`platformio.ini` 里已配好两个环境（共用同一套板子参数）：
+
+```bash
+platformio run -e esp32s3_devkitc_1          # 320x240（默认，pio run 不指定时用它）
+platformio run -e esp32s3_devkitc_1_lcd170   # 320x170
+```
+
+- `src/main.cpp` 的 `PANEL_W` 决定画布高度与 `tft.init()` 的竖屏参数；320x170 面板
+  由 Adafruit 库自动算出 `colstart = 35`，无需手写偏移。
+- 两种分辨率各有一套纵向坐标：320x170 下整体上收，所有测量数值保留，只省略页脚
+  说明类文字（植物页的刻度条标题、光谱与通道页的页脚、专业页的色温说明）。
+- 换成 320x170 面板后，`LANDSCAPE_ROT` / MADCTL 可能仍需按上文微调。
+
 ## 接线图
 
 ```
@@ -76,7 +92,8 @@ ESP32-S3              按键
 
 界面遵循布局参考图 `file.png`：纯黑背景、细线、大号白色数值上方的小号灰色标签，
 每个屏幕使用一种强调色（植物光照 = 绿色，光谱 = 蓝色，通道 = 琥珀色）。5 个界面
-都是 320x240 横屏下的卡片式布局（左右分栏 + 竖细线）。标签为中文、数值仍用内置
+都是横屏下的卡片式布局（左右分栏 + 竖细线），320x240 与 320x170 各有一套纵向
+坐标（见「面板分辨率切换」）。标签为中文、数值仍用内置
 ASCII 字体绘制，中文字形来自 `include/cn_font.h` 的点阵子集（约 8 KB）；
 CCT、Duv、Ra、R1-R14 等需要完整 SPD 的参数不做显示（AS7341 的 8 个宽带通道无法提供）。
 
@@ -307,7 +324,7 @@ CCT、Duv、Ra、R1-R14 等需要完整 SPD 的参数不做显示（AS7341 的 8
 git clone git@github.com:lucaswang0/Licht-Meter.git
 cd Licht-Meter
 
-# 编译并上传
+# 编译并上传（320x240 面板）
 platformio run -t upload -e esp32s3_devkitc_1
 ```
 

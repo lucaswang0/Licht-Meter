@@ -25,7 +25,8 @@ const int I2C_SCL = 2;
 #define BTN_LOG      0
 
 // === 显示方向 ===
-// 横屏 320x240。旋转档位与 MADCTL 一起决定最终朝向；面板装配方向与常规相反，
+// 横屏 320x240 / 320x170（由 LCD_320X170 开关选择，见下方画布定义）。
+// 旋转档位与 MADCTL 一起决定最终朝向；面板装配方向与常规相反，
 // 因此额外做了一次镜像（竖屏布局时同样如此）。
 // BGR 位不能省：实测该面板为 BGR 顺序，去掉后红蓝会互换。
 // 0x08 即 MADCTL 的 BGR 位（Adafruit 只定义了 RGB=0x00，没有 BGR 宏）。
@@ -56,10 +57,19 @@ const uint16_t CH_COLOR[8] = {0x8ADC, 0x2B5C, 0x2619, 0x4E4B, 0xBE47, 0xF447, 0x
 // 标题栏图标全部由直线绘制：不使用图标字体，也不占用 Flash 位图
 enum IconId : uint8_t { ICON_LEAF, ICON_WAVE, ICON_BARS, ICON_TRIANGLE, ICON_FLICKER };
 
-// 用一块全屏画布 (320x240, 横屏) 替代直接刷屏：153 KB，每个界面都在一处合成后
-// 一次性刷屏。
+// 用一块全屏画布替代直接刷屏（320x240 约 153 KB，320x170 约 109 KB），
+// 每个界面都在一处合成后一次性刷屏。
+//
+// 面板分辨率由编译开关选择：默认 320x240（2.0"/2.4"），
+// 定义 -DLCD_320X170 后改用 320x170（1.9"），见 platformio.ini 的两个 env。
+// 横屏高度与面板竖屏宽度数值相同，tft.init() 也复用 PANEL_W。
+#ifdef LCD_320X170
+const int PANEL_W = 170;
+#else
+const int PANEL_W = 240;
+#endif
 const int SCR_W = 320;
-const int SCR_H = 240;
+const int SCR_H = PANEL_W;
 GFXcanvas16 canvas(SCR_W, SCR_H);
 
 // === 传感器配置 ===
@@ -481,43 +491,62 @@ void drawScreenPlant() {
   char buf[16];
   drawScreenHeader(ICON_LEAF, "植物光照", frozen);
 
-  drawCnText(12, 40, &CN12, "光合有效辐射", COL_MUTED);
+#ifdef LCD_320X170
+  // 320x170：主体与 KPI 上收，保留全部数值和刻度条，舍弃刻度条标题与页脚
+  const int yLbl = 36, yBig = 50, yUnit = 92, yRange = 102;
+  const int yDiv0 = 36, yDiv1 = 114;
+  const int yRlbl = 36, yRfr = 50, yRnote = 86;
+  const int yHairA = 114, yKpiLbl = 120, yKpiVal = 136, ySatVal = 132;
+  const int yHairB = 154, yBar = 158;
+#else
+  const int yLbl = 40, yBig = 56, yUnit = 98, yRange = 108;
+  const int yDiv0 = 40, yDiv1 = 120;
+  const int yRlbl = 40, yRfr = 56, yRnote = 92;
+  const int yHairA = 126, yKpiLbl = 134, yKpiVal = 152, ySatVal = 148;
+  const int yHairB = 176, yBar = 202;
+#endif
+
+  drawCnText(12, yLbl, &CN12, "光合有效辐射", COL_MUTED);
   if (lastPpfd >= 100.0f) snprintf(buf, sizeof(buf), "%.0f", lastPpfd);
   else                   snprintf(buf, sizeof(buf), "%.1f", lastPpfd);
-  drawBoldText(12, 56, buf, COL_WHITE, 5);
-  drawText(12, 98, "umol/m2/s", COL_MUTED, 1);
-  drawText(12, 108, "400-700nm", COL_DIM, 1);
+  drawBoldText(12, yBig, buf, COL_WHITE, 5);
+  drawText(12, yUnit, "umol/m2/s", COL_MUTED, 1);
+  drawText(12, yRange, "400-700nm", COL_DIM, 1);
 
-  drawVDivider(168, 40, 120);
+  drawVDivider(168, yDiv0, yDiv1);
 
-  drawCnText(180, 40, &CN12, "红/远红比", COL_MUTED);
+  drawCnText(180, yRlbl, &CN12, "红/远红比", COL_MUTED);
   snprintf(buf, sizeof(buf), "%.2f", lastRfr);
-  drawBoldText(180, 56, buf, COL_WHITE, 4);
-  drawText(180, 92, "630/680nm", COL_DIM, 1);
-  drawHairline(126);
+  drawBoldText(180, yRfr, buf, COL_WHITE, 4);
+  drawText(180, yRnote, "630/680nm", COL_DIM, 1);
+  drawHairline(yHairA);
 
-  drawCnText(12, 134, &CN12, "峰值波长", COL_MUTED);
+  drawCnText(12, yKpiLbl, &CN12, "峰值波长", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u nm", (unsigned)lastPeakWl);
-  drawBoldText(12, 152, buf, COL_WHITE, 2);
+  drawBoldText(12, yKpiVal, buf, COL_WHITE, 2);
 
-  drawCnText(122, 134, &CN12, "光谱重心", COL_MUTED);
+  drawCnText(122, yKpiLbl, &CN12, "光谱重心", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u nm", (unsigned)(lastCentroid + 0.5f));
-  drawBoldText(122, 152, buf, COL_WHITE, 2);
+  drawBoldText(122, yKpiVal, buf, COL_WHITE, 2);
 
-  drawCnText(232, 134, &CN12, "饱和", COL_MUTED);
-  drawCnText(232, 148, &CN16, lastSat ? "是" : "否", lastSat ? COL_RED : COL_WHITE);
-  drawHairline(176);
+  drawCnText(232, yKpiLbl, &CN12, "饱和", COL_MUTED);
+  drawCnText(232, ySatVal, &CN16, lastSat ? "是" : "否", lastSat ? COL_RED : COL_WHITE);
+  drawHairline(yHairB);
 
+#ifndef LCD_320X170
   drawCnText(12, 184, &CN12, "光合有效辐射刻度 0-1000", COL_MUTED);
-  canvas.drawRect(12, 202, SCR_W - 24, 7, COL_LINE);
+#endif
+  canvas.drawRect(12, yBar, SCR_W - 24, 7, COL_LINE);
   int fillW = (int)(lastPpfd / PPFD_MAX * (float)(SCR_W - 26));
   if (fillW < 0) fillW = 0;
   if (fillW > SCR_W - 26) fillW = SCR_W - 26;
-  if (fillW > 0) canvas.fillRect(13, 203, fillW, 5, lastSat ? COL_RED : COL_MINT);
+  if (fillW > 0) canvas.fillRect(13, yBar + 1, fillW, 5, lastSat ? COL_RED : COL_MINT);
+#ifndef LCD_320X170
   drawHairline(216);
 
   drawCnText(12, 224, &CN12, "增益 1x 100ms", COL_DIM);
   drawRightCnText(SCR_W - 12, 224, &CN12, sensorOk ? "传感器正常" : "无传感器", COL_DIM);
+#endif
 }
 
 // 界面 2 -- 光谱分析：顶部三格 KPI，下方全宽 SPD 曲线与渐变色带
@@ -525,23 +554,34 @@ void drawScreenSpectrum() {
   char buf[16];
   drawScreenHeader(ICON_WAVE, "光谱分析", frozen);
 
-  drawCnText(12, 40, &CN12, "峰值波长", COL_MUTED);
+#ifdef LCD_320X170
+  // 320x170：曲线框压到 96-144，X 轴标签与色带保留，页脚省略
+  const int yKpiLbl = 36, yKpiVal = 52, ySatVal = 48;
+  const int yDiv0 = 34, yDiv1 = 72, yHair = 74, yChartLbl = 78;
+  const int cyTop = 96, cyBot = 144, yAxis = 146, yBand = 158;
+#else
+  const int yKpiLbl = 40, yKpiVal = 56, ySatVal = 52;
+  const int yDiv0 = 38, yDiv1 = 76, yHair = 80, yChartLbl = 84;
+  const int cyTop = 106, cyBot = 194, yAxis = 198, yBand = 214;
+#endif
+
+  drawCnText(12, yKpiLbl, &CN12, "峰值波长", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u nm", (unsigned)lastPeakWl);
-  drawBoldText(12, 56, buf, COL_WHITE, 2);
+  drawBoldText(12, yKpiVal, buf, COL_WHITE, 2);
 
-  drawCnText(122, 40, &CN12, "光谱重心", COL_MUTED);
+  drawCnText(122, yKpiLbl, &CN12, "光谱重心", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u nm", (unsigned)(lastCentroid + 0.5f));
-  drawBoldText(122, 56, buf, COL_WHITE, 2);
+  drawBoldText(122, yKpiVal, buf, COL_WHITE, 2);
 
-  drawCnText(232, 40, &CN12, "饱和", COL_MUTED);
-  drawCnText(232, 52, &CN16, lastSat ? "是" : "否", lastSat ? COL_RED : COL_WHITE);
+  drawCnText(232, yKpiLbl, &CN12, "饱和", COL_MUTED);
+  drawCnText(232, ySatVal, &CN16, lastSat ? "是" : "否", lastSat ? COL_RED : COL_WHITE);
 
-  drawVDivider(110, 38, 76);
-  drawVDivider(220, 38, 76);
-  drawHairline(80);
+  drawVDivider(110, yDiv0, yDiv1);
+  drawVDivider(220, yDiv0, yDiv1);
+  drawHairline(yHair);
 
-  drawCnText(12, 84, &CN12, "相对强度", COL_MUTED);
-  const int cx0 = 40, cx1 = 306, cyTop = 106, cyBot = 194;
+  drawCnText(12, yChartLbl, &CN12, "相对强度", COL_MUTED);
+  const int cx0 = 40, cx1 = 306;
   canvas.drawFastHLine(cx0, cyTop, cx1 - cx0, COL_LINE);
   canvas.drawFastHLine(cx0, (cyTop + cyBot) / 2, cx1 - cx0, COL_LINE);
   canvas.drawFastHLine(cx0, cyBot, cx1 - cx0, COL_LINE);
@@ -564,11 +604,11 @@ void drawScreenSpectrum() {
   }
   for (int i = 0; i < 8; i++) canvas.fillRect(px[i] - 1, py[i] - 1, 2, 2, CH_COLOR[i]);
 
-  drawText(cx0 - 6, 198, "415", COL_DIM, 1);
-  drawText((cx0 + cx1) / 2 - 9, 198, "555", COL_DIM, 1);
-  drawRightText(cx1, 198, "680", COL_DIM, 1);
+  drawText(cx0 - 6, yAxis, "415", COL_DIM, 1);
+  drawText((cx0 + cx1) / 2 - 9, yAxis, "555", COL_DIM, 1);
+  drawRightText(cx1, yAxis, "680", COL_DIM, 1);
 
-  const int bx = 12, by = 214, bw = SCR_W - 24, bh = 8;
+  const int bx = 12, by = yBand, bw = SCR_W - 24, bh = 8;
   for (int i = 0; i < 8; i++) {
     int sx = bx + (i * bw) / 8;
     int sw = bx + ((i + 1) * bw) / 8 - sx;
@@ -576,8 +616,10 @@ void drawScreenSpectrum() {
   }
   for (int i = 1; i < 8; i++) canvas.drawFastVLine(bx + (i * bw) / 8, by, bh, COL_BG);
 
+#ifndef LCD_320X170
   drawCnText(12, 226, &CN12, "8 通道 415-680nm", COL_DIM);
   drawRightCnText(SCR_W - 12, 226, &CN12, "积分 100ms", COL_DIM);
+#endif
 }
 
 // === 频闪原始采样的底层寄存器访问 ===
@@ -763,42 +805,66 @@ void drawScreenFlicker() {
   char buf[16];
   drawScreenHeader(ICON_FLICKER, "频闪检测", frozen);
 
-  drawCnText(12, 40, &CN12, "光照闪烁频率", COL_MUTED);
+#ifdef LCD_320X170
+  // 320x170：数值块与两行参数上收，底部说明保留，只去掉最后一条分隔线
+  const int yLbl = 36, yBig5 = 44, yBig4 = 48, yHz = 68;
+  const int yDiv0 = 36, yDiv1 = 112, yRlbl = 36, yRval = 48;
+  const int yHair = 112, yBandLbl = 118, yBandVal = 120;
+  const int yModeLbl = 140, yModeVal = 140, yFoot = 156;
+#else
+  const int yLbl = 40, yBig5 = 52, yBig4 = 56, yHz = 76;
+  const int yDiv0 = 40, yDiv1 = 120, yRlbl = 40, yRval = 54;
+  const int yHair = 126, yBandLbl = 134, yBandVal = 136;
+  const int yModeLbl = 160, yModeVal = 160, yFoot = 194;
+#endif
+
+  drawCnText(12, yLbl, &CN12, "光照闪烁频率", COL_MUTED);
   if (!lastFlickerValid) {
-    drawCnText(12, 58, &CN16, "无闪烁", COL_MINT);
+    drawCnText(12, yLbl + 18, &CN16, "无闪烁", COL_MINT);
   } else {
     // 三位数（100 Hz 以上）用 4 号字，否则会顶到中间那条分隔线
     const int sc = (lastFlickerFreq >= 100.0f) ? 4 : 5;
     snprintf(buf, sizeof(buf), "%.1f", lastFlickerFreq);
-    drawBoldText(12, (sc == 5) ? 52 : 56, buf, COL_WHITE, sc);
-    drawCnText(12 + getTextWidth(buf, sc) + 6, 76, &CN12, "Hz", COL_MUTED);
+    drawBoldText(12, (sc == 5) ? yBig5 : yBig4, buf, COL_WHITE, sc);
+    drawCnText(12 + getTextWidth(buf, sc) + 6, yHz, &CN12, "Hz", COL_MUTED);
   }
 
-  drawVDivider(168, 40, 120);
+  drawVDivider(168, yDiv0, yDiv1);
 
   // 50 Hz 工频对应 100 Hz 闪烁，60 Hz 对应 120 Hz，留 ±3 Hz 余量
   // （2.5 kSa/s、128 样本窗口约 51 ms，跨度计算法本身的误差在 1% 以内）
-  drawCnText(180, 40, &CN12, "对应工频", COL_MUTED);
+  drawCnText(180, yRlbl, &CN12, "对应工频", COL_MUTED);
   if (lastFlickerValid && fabsf(lastFlickerFreq - 100.0f) <= 3.0f)      snprintf(buf, sizeof(buf), "50 Hz");
   else if (lastFlickerValid && fabsf(lastFlickerFreq - 120.0f) <= 3.0f) snprintf(buf, sizeof(buf), "60 Hz");
   else                                                                 snprintf(buf, sizeof(buf), "--");
-  drawBoldText(180, 54, buf, COL_WHITE, 4);
-  drawHairline(126);
+  drawBoldText(180, yRval, buf, COL_WHITE, 4);
+  drawHairline(yHair);
 
-  drawCnText(12, 134, &CN12, "检测频带", COL_MUTED);
-  drawRightText(SCR_W - 12, 136, "50-1250 Hz", COL_WHITE, 1);
+  drawCnText(12, yBandLbl, &CN12, "检测频带", COL_MUTED);
+  drawRightText(SCR_W - 12, yBandVal, "50-1250 Hz", COL_WHITE, 1);
 
-  drawCnText(12, 160, &CN12, "检测方式", COL_MUTED);
-  drawRightCnText(SCR_W - 12, 160, &CN12, "FD 原始数据", COL_WHITE);
+  drawCnText(12, yModeLbl, &CN12, "检测方式", COL_MUTED);
+  drawRightCnText(SCR_W - 12, yModeVal, &CN12, "FD 原始数据", COL_WHITE);
 
+#ifndef LCD_320X170
   drawHairline(184);
-  drawCnText(12, 194, &CN12, "FD 原始数据每 3 秒检测一次", COL_DIM);
+#endif
+  drawCnText(12, yFoot, &CN12, "FD 原始数据每 3 秒检测一次", COL_DIM);
 }
 
 // 界面 4 -- 通道明细：4x2 网格的原始计数，右侧为相对百分比
 void drawScreenChannels() {
   char buf[16];
   drawScreenHeader(ICON_BARS, "通道明细", frozen);
+
+#ifdef LCD_320X170
+  // 320x170：两行网格行距由 68 压到 52，底部三格汇总保留，页脚省略
+  const int yRow0 = 36, rowStep = 52, pctDy = 38, hairDy = 46;
+  const int yKpiLbl = 138, yKpiVal = 152;
+#else
+  const int yRow0 = 40, rowStep = 68, pctDy = 44, hairDy = 56;
+  const int yKpiLbl = 184, yKpiVal = 202;
+#endif
 
   uint16_t maxVal = 0;
   for (int i = 0; i < 8; i++) if (lastCh[i] > maxVal) maxVal = lastCh[i];
@@ -808,8 +874,8 @@ void drawScreenChannels() {
     for (int c = 0; c < 4; c++) {
       int idx = r * 4 + c;
       int x = 12 + c * 76;
-      int y = 40 + r * 68;
-      canvas.fillRect(x - 6, y + 2, 2, 52, CH_COLOR[idx]);
+      int y = yRow0 + r * rowStep;
+      canvas.fillRect(x - 6, y + 2, 2, hairDy - 4, CH_COLOR[idx]);
       snprintf(buf, sizeof(buf), "F%d %unm", idx + 1, (unsigned)CENTER_WL_NM[idx]);
       drawText(x, y, buf, COL_MUTED, 1);
       snprintf(buf, sizeof(buf), "%u", (unsigned)lastCh[idx]);
@@ -817,27 +883,29 @@ void drawScreenChannels() {
       bool big = lastCh[idx] < 10000;
       drawBoldText(x, y + (big ? 12 : 20), buf, COL_WHITE, big ? 3 : 2);
       snprintf(buf, sizeof(buf), "%d%%", (int)((float)lastCh[idx] / (float)maxVal * 100.0f));
-      drawRightText(x + 62, y + 44, buf, COL_DIM, 1);
+      drawRightText(x + 62, y + pctDy, buf, COL_DIM, 1);
     }
-    drawHairline(40 + r * 68 + 56);
+    drawHairline(yRow0 + r * rowStep + hairDy);
   }
 
-  drawCnText(12, 184, &CN12, "全通道", COL_MUTED);
+  drawCnText(12, yKpiLbl, &CN12, "全通道", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u", (unsigned)lastClear);
-  drawBoldText(12, 202, buf, COL_WHITE, 2);
+  drawBoldText(12, yKpiVal, buf, COL_WHITE, 2);
 
-  drawCnText(122, 184, &CN12, "近红外", COL_MUTED);
+  drawCnText(122, yKpiLbl, &CN12, "近红外", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u", (unsigned)lastNir);
-  drawBoldText(122, 202, buf, COL_WHITE, 2);
+  drawBoldText(122, yKpiVal, buf, COL_WHITE, 2);
 
-  drawCnText(232, 184, &CN12, "记录", COL_MUTED);
+  drawCnText(232, yKpiLbl, &CN12, "记录", COL_MUTED);
   snprintf(buf, sizeof(buf), "%d/1000", logCount);
-  drawBoldText(232, 202, buf, COL_WHITE, 2);
-  drawHairline(222);
+  drawBoldText(232, yKpiVal, buf, COL_WHITE, 2);
 
+#ifndef LCD_320X170
+  drawHairline(222);
   snprintf(buf, sizeof(buf), "饱和阈值 %lu", (unsigned long)SAT_THRESHOLD);
   drawCnText(12, 226, &CN12, buf, COL_DIM);
   drawRightCnText(SCR_W - 12, 226, &CN12, "原始计数", COL_DIM);
+#endif
 }
 
 // 界面 5 -- 专业参数：只显示传感器能真实算出的量。
@@ -847,48 +915,63 @@ void drawScreenPro() {
   char buf[24];
   drawScreenHeader(ICON_TRIANGLE, "专业参数", frozen);
 
-  drawCnText(12, 40, &CN12, "峰值波长", COL_MUTED);
+#ifdef LCD_320X170
+  // 320x170：三行 KPI 行距由 48 压到 42，保留传感器状态行，省略色温说明
+  const int r1Lbl = 36, r1Val = 52, h1 = 72;
+  const int r2Lbl = 78, r2Val = 94, h2 = 112;
+  const int r3Lbl = 118, r3Val = 134, h3 = 152;
+  const int yFoot = 154;
+#else
+  const int r1Lbl = 40, r1Val = 56, h1 = 80;
+  const int r2Lbl = 88, r2Val = 104, h2 = 128;
+  const int r3Lbl = 136, r3Val = 152, h3 = 176;
+  const int yFoot = 184;
+#endif
+
+  drawCnText(12, r1Lbl, &CN12, "峰值波长", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u nm", (unsigned)lastPeakWl);
-  drawBoldText(12, 56, buf, COL_WHITE, 2);
+  drawBoldText(12, r1Val, buf, COL_WHITE, 2);
 
-  drawCnText(122, 40, &CN12, "光谱重心", COL_MUTED);
+  drawCnText(122, r1Lbl, &CN12, "光谱重心", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u nm", (unsigned)(lastCentroid + 0.5f));
-  drawBoldText(122, 56, buf, COL_WHITE, 2);
+  drawBoldText(122, r1Val, buf, COL_WHITE, 2);
 
-  drawCnText(232, 40, &CN12, "蓝光占比", COL_MUTED);
+  drawCnText(232, r1Lbl, &CN12, "蓝光占比", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u %%", (unsigned)lastBluePct);
-  drawBoldText(232, 56, buf, COL_WHITE, 2);
-  drawHairline(80);
+  drawBoldText(232, r1Val, buf, COL_WHITE, 2);
+  drawHairline(h1);
 
-  drawCnText(12, 88, &CN12, "红光占比", COL_MUTED);
+  drawCnText(12, r2Lbl, &CN12, "红光占比", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u %%", (unsigned)lastRedPct);
-  drawBoldText(12, 104, buf, COL_WHITE, 2);
+  drawBoldText(12, r2Val, buf, COL_WHITE, 2);
 
-  drawCnText(122, 88, &CN12, "红/远红比", COL_MUTED);
+  drawCnText(122, r2Lbl, &CN12, "红/远红比", COL_MUTED);
   snprintf(buf, sizeof(buf), "%.2f", lastRfr);
-  drawBoldText(122, 104, buf, COL_WHITE, 2);
+  drawBoldText(122, r2Val, buf, COL_WHITE, 2);
 
-  drawCnText(232, 88, &CN12, "红蓝比", COL_MUTED);
+  drawCnText(232, r2Lbl, &CN12, "红蓝比", COL_MUTED);
   snprintf(buf, sizeof(buf), "%.2f", lastRb);
-  drawBoldText(232, 104, buf, COL_WHITE, 2);
-  drawHairline(128);
+  drawBoldText(232, r2Val, buf, COL_WHITE, 2);
+  drawHairline(h2);
 
-  drawCnText(12, 136, &CN12, "全通道", COL_MUTED);
+  drawCnText(12, r3Lbl, &CN12, "全通道", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u", (unsigned)lastClear);
-  drawBoldText(12, 152, buf, COL_WHITE, 2);
+  drawBoldText(12, r3Val, buf, COL_WHITE, 2);
 
-  drawCnText(122, 136, &CN12, "近红外", COL_MUTED);
+  drawCnText(122, r3Lbl, &CN12, "近红外", COL_MUTED);
   snprintf(buf, sizeof(buf), "%u", (unsigned)lastNir);
-  drawBoldText(122, 152, buf, COL_WHITE, 2);
+  drawBoldText(122, r3Val, buf, COL_WHITE, 2);
 
-  drawCnText(232, 136, &CN12, "饱和阈值", COL_MUTED);
+  drawCnText(232, r3Lbl, &CN12, "饱和阈值", COL_MUTED);
   snprintf(buf, sizeof(buf), "%lu", (unsigned long)SAT_THRESHOLD);
-  drawBoldText(232, 152, buf, COL_WHITE, 2);
-  drawHairline(176);
+  drawBoldText(232, r3Val, buf, COL_WHITE, 2);
+  drawHairline(h3);
 
-  drawCnText(12, 184, &CN12, "8 通道 415-680nm", COL_DIM);
-  drawRightCnText(SCR_W - 12, 184, &CN12, sensorOk ? "传感器正常" : "无传感器", COL_DIM);
+  drawCnText(12, yFoot, &CN12, "8 通道 415-680nm", COL_DIM);
+  drawRightCnText(SCR_W - 12, yFoot, &CN12, sensorOk ? "传感器正常" : "无传感器", COL_DIM);
+#ifndef LCD_320X170
   drawCnText(12, 208, &CN12, "色温与显色指数需完整光谱，本机不提供", COL_DIM);
+#endif
 }
 
 
@@ -965,8 +1048,9 @@ void setup() {
   pinMode(BTN_LOG,    INPUT_PULLUP);
 
   SPI.begin(TFT_SCLK, -1, TFT_MOSI, TFT_CS);
-  tft.init(240, 320);
-  // 横屏：setRotation(1) 把面板旋转 90°，逻辑分辨率变为 320x240。
+  // 竖屏参数传入 (面板宽, 320)：320x170 面板由库自动算出 colstart=(240-170)/2=35
+  tft.init(PANEL_W, 320);
+  // 横屏：setRotation(1) 把面板旋转 90°，逻辑分辨率变为 320xSCR_H。
   // 面板装配方向与常规相反，需要额外在 MADCTL 里做镜像（竖屏时同样处理过）。
   // 若上电后画面上下颠倒或左右镜像，把 LANDSCAPE_ROT 改成 3，
   // 或去掉 MADCTL 里的 MX 位，两种组合即可覆盖 4 个方向。
