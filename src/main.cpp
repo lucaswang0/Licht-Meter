@@ -214,7 +214,7 @@ static unsigned long lastFlicker = 0;
 const unsigned long FLICKER_INTERVAL_MS = 3000;
 
 const uint8_t  AS_ADDR         = 0x39;   // AS7341 默认 I2C 地址
-const uint16_t FD_TIME_STEPS   = 144;    // 144 × 2.78 us ≈ 400 us/样本（约 2.5 kSa/s，奈奎斯特 1.25 kHz）
+const uint16_t FD_TIME_STEPS   = 216;    // 216 × 2.78 us ≈ 600 us/样本（约 1.67 kSa/s，奈奎斯特 833 Hz）
 const int      FD_SAMPLE_COUNT = 128;    // FIFO 深度就是 128 个两字节样本
 const uint16_t FD_MIN_PP       = 12;     // 峰峰值低于此值认为没有可测闪烁
 const uint8_t  FD_GAIN_MAX_CODE = 10;    // 增益档位上限：512x
@@ -222,6 +222,7 @@ static uint8_t fdGainCode      = 6;      // 起始 32x，之后按削顶/过暗�
 static uint16_t fdSamples[FD_SAMPLE_COUNT];
 static uint16_t asNacks = 0;             // I2C 读写失败次数，用来确认 FD 模式是否在 NACK
 static uint16_t fMin = 0, fMax = 0;      // 诊断用：一窗内的最小 / 最大值
+static uint16_t fRises = 0, fGapSpread = 0;  // 诊断用：上升沿个数、相邻周期间隔的极差
 
 // === 数据记录函数 ===
 
@@ -787,13 +788,17 @@ float estimateFlickerHz(float sampleUs, uint16_t* pp, bool* valid) {
     }
   }
   if (rises < 3 || lastIdx <= firstIdx) return 0.0f;
+  fRises = (uint16_t)rises;
 
   // 周期一致性检验：真实闪烁各周期几乎等长，而直流光（手电筒、太阳光）下数的其实是噪声，
-  // 过零间隔参差不齐。间隔差超过均值 30% 且超过 1.5 个样本就判为噪声。
-  // 1.5 个样本的余量是给量化留的：高频时一个周期只有 2~3 个样本，间隔天然会在整数间跳。
+  // 过零间隔参差不齐。间隔差超过均值 30% 且超过量化容差就判为噪声。
+  // 量化容差随"每周期几个采样点"放大：1 kSa/s 下 240 Hz 只有 3.7 个点/周期，
+  // 间隔天然在 3/4/5 之间跳，固定 1.5 的余量会把真实信号误杀。
   const float meanGap = (float)(lastIdx - firstIdx) / (float)(rises - 1);
   const float gapSpread = (float)(maxGap - minGap);
-  if (gapSpread > 1.5f && gapSpread > 0.3f * meanGap) return 0.0f;
+  fGapSpread = (uint16_t)gapSpread;
+  const float gapTol = 1.5f + 0.15f * meanGap;
+  if (gapSpread > gapTol && gapSpread > 0.3f * meanGap) return 0.0f;
 
   const float seconds = (float)(lastIdx - firstIdx) * sampleUs / 1e6f;
   *valid = true;
@@ -841,7 +846,7 @@ void drawScreenFlicker() {
   drawHairline(yHair);
 
   drawCnText(12, yBandLbl, &CN12, "检测频带", COL_MUTED);
-  drawRightText(SCR_W - 12, yBandVal, "50-1250 Hz", COL_WHITE, 1);
+  drawRightText(SCR_W - 12, yBandVal, "9-830 Hz", COL_WHITE, 1);
 
   drawCnText(12, yModeLbl, &CN12, "检测方式", COL_MUTED);
   drawRightCnText(SCR_W - 12, yModeVal, &CN12, "FD 原始数据", COL_WHITE);
@@ -1145,7 +1150,10 @@ void loop() {
       uint16_t mx = 0;
       for (int i = 0; i < FD_SAMPLE_COUNT; i++) if (fdSamples[i] > mx) mx = fdSamples[i];
       if (mx + 2 >= FD_TIME_STEPS && fdGainCode >= 2) { fdGainCode -= 2; continue; }
-      if (mx * 8 < FD_TIME_STEPS && fdGainCode + 2 <= FD_GAIN_MAX_CODE) { fdGainCode += 2; continue; }
+      // 升档必须保证升完不削顶：一档是 4 倍，所以 mx 低于满量程的 1/4 才升。
+      // 原来用 mx*8（要暗到满量程的 1/8 才升）死区太大，档位一旦落低就永远升不回去，
+      // 结果 DC 只有二三十、pp 卡在有效门限上，读数在"有效/无效"之间反复跳。
+      if (mx * 4 < FD_TIME_STEPS && fdGainCode + 2 <= FD_GAIN_MAX_CODE) { fdGainCode += 2; continue; }
       break;
     }
 
@@ -1160,9 +1168,10 @@ void loop() {
       lastFlickerFreq = estimateFlickerHz(sampleUs, &lastFlickerPP, &lastFlickerValid);
     }
     float gainX = 0.5f * (float)(1 << fdGainCode);
-    Serial.printf("FLICKER: %.1f Hz  valid=%u  gain=%.1fx  rate=%.2f kSa/s  pp=%u  min=%u max=%u  sat=%u  nack=%u\n",
+    Serial.printf("FLICKER: %.1f Hz  valid=%u  gain=%.1fx  rate=%.2f kSa/s  pp=%u  min=%u max=%u  rises=%u gap=%u  sat=%u  nack=%u\n",
                   lastFlickerFreq, (unsigned)lastFlickerValid, gainX, lastFlickerRate,
-                  lastFlickerPP, fMin, fMax, (unsigned)((fdStatus >> 4) & 0x01), asNacks);
+                  lastFlickerPP, fMin, fMax, fRises, fGapSpread,
+                  (unsigned)((fdStatus >> 4) & 0x01), asNacks);
 
     // 锁死特征（强光过曝后）：直流被顶高（min 超过满量程 1/5）却几乎没有交流，
     // 或整窗全 0。正常的暗场 / 直流光（min 贴近 0）不会命中，所以不必频繁复位；

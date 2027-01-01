@@ -128,18 +128,20 @@ in 12 px / 16 px und schreibt sie als C-Arrays. Nach Textaenderungen einfach
 
 #### 3. Flimmererkennung
 - **Flimmerfrequenz**: Rohsamples des FD-Blocks werden per FIFO (128 Samples pro Fenster,
-  ca. 2.5 kSa/s) geholt und im Host per Schmitt-Trigger-Nulldurchgang gezaehlt. Anzeige mit
-  einer Nachkommastelle; bei zu kleinem Spitze-Spitze-Wert oder inkonsistenten Perioden
-  erscheint "kein Flimmern"
+  ca. 1.67 kSa/s = 216 Schritte x 2.78 us) geholt und im Host per Schmitt-Trigger-Nulldurchgang
+  gezaehlt. Anzeige mit einer Nachkommastelle; bei zu kleinem Spitze-Spitze-Wert oder
+  inkonsistenten Perioden erscheint "kein Flimmern"
 - **Netzfrequenz**: 100±3 Hz entspricht 50 Hz Netz, 120±3 Hz entspricht 60 Hz Netz
-- **Band / Verfahren**: 50-1250 Hz, FD-Rohdaten, Messung alle 3 s
+- **Band / Verfahren**: 9-830 Hz (Nyquist 833 Hz), FD-Rohdaten, Messung alle 3 s
 - **Auto-Bereich**: Der ADC-Vollausschlag entspricht etwa FD_TIME (counts); zu hohe
   Verstaerkung clippt die Wellenform. Daher automatische Umschaltung zwischen 0.5x und 512x
-  (nahe Vollausschlag -> kleiner, zu dunkel -> groesser)
+  in 4x-Schritten: herunter nur nahe Vollausschlag, herauf nur wenn 4x noch unter Vollausschlag
+  bleibt -- sonst bliebe die Verstaerkung in einer toten Zone haengen
 - **Rauschunterdrueckung**: Schmitt-Trigger (mean±pp/4) plus Periodenkonsistenz -- weichen die
   Abstaende aufeinanderfolgender steigender Flanken um mehr als 30 % vom Mittel ab, gilt das
-  Signal als Rauschen. Gleichlicht (Taschenlampe, Sonne) zeigt damit stabil "kein Flimmern"
-  statt einer Scheinfrequenz
+  Signal als Rauschen. Die Toleranz waechst mit der Sample-Dichte (1.5 + 0.15 Samples/Periode),
+  damit die Quantisierung bei wenigen Samples pro Periode echte Signale nicht verwirft.
+  Gleichlicht (Taschenlampe, Sonne) zeigt damit stabil "kein Flimmern" statt einer Scheinfrequenz
 - **Schutz vor Ueberlicht**: Starkes Licht laesst den FD-Analogteil verriegeln (Messwert
   haengt auf einem angehobenen Konstantwert oder das Fenster ist komplett 0). Nach drei
   auffaelligen Fenstern folgt ein Tiefen-Reset: PON=0 mit 200 ms Entladung, FIFO_CLR,
